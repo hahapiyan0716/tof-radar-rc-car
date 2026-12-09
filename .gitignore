@@ -1,0 +1,15 @@
+# 敏感資訊（WiFi 密碼等，實作階段的 secrets.h 也不可上傳）
+.env
+*.key
+secrets.h
+
+# 相依套件與 Python 快取
+node_modules/
+__pycache__/
+
+# draw.io 原始檔不上傳（只上傳匯出的 PNG）
+系統架構圖.drawio
+
+# draw.io 自動備份檔
+*.drawio.bkp
+.$*.bkp
