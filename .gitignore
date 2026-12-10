@@ -13,3 +13,9 @@ __pycache__/
 # draw.io 自動備份檔
 *.drawio.bkp
 .$*.bkp
+
+# PlatformIO 編譯產物與 VS Code 自動產生的設定（含本機絕對路徑）
+.pio/
+firmware/.vscode/
+# wokwi-cli 編譯模擬晶片時自動下載的標頭檔
+firmware/chips/wokwi-api.h

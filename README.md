@@ -89,6 +89,67 @@
 - **新舊設計比較**：勾選「使用修正後的設計」為目前設計（X336、X337、轉向間隙）；取消勾選回到修正前的設計與參數。
 - 模擬結果見[系統架構設計.md 8.4 節](系統架構設計.md)。車體尺寸為估計值，也沒有模擬輪子打滑與表面反射率，實車仍要實測。
 
+## 韌體
+
+[firmware/](firmware/) 是 ESP32-S3 的 PlatformIO 專案，依設計文件第 7 章合成：每張 Grafcet 寫成 `grafcetN()`（只處理轉移）與 `actionN()`（執行 Action），FB 函式與第 5 章的表格同名。
+
+| 檔案 | 內容 |
+|------|------|
+| `src/main.cpp` | `setup()`、`loop()`、G0 主控制器 |
+| `src/tof.*` | 兩顆 VL53L0X 共用的 FB（A121／A61、A122／A62）、`tof_init_pair()` |
+| `src/radar.*` | G1 與 A11、A131～A133 |
+| `src/rear.*` | G6 與 A63 |
+| `src/remote.*` | G2 與 A221～A24、WiFi AP、網頁伺服器、WebSocket |
+| `src/decision.*` | G3、G33 與 A31～A34 |
+| `src/motion.*` | G4 與 A41～A43 |
+| `src/report.*` | G5 與 A51～A53 |
+| `src/types.h` | 介面結構體（5.1 節） |
+| `include/config.h` | 第 0 章的參數與 2.4 節的腳位 |
+| `web/index.html` | 手機網頁（G21、A211、A212、A54），編譯時嵌入韌體 |
+
+### 第一次使用
+
+1. 在 VS Code 用「File → Open Folder」開啟 **`firmware` 資料夾**（不是整個專案資料夾），PlatformIO 才會認得這個專案。第一次開啟會自動下載平台與函式庫，需要幾分鐘。
+2. 把 `firmware/include/secrets.h.example` 複製一份，改名為 `secrets.h`，修改 WiFi 密碼（至少 8 碼）。`secrets.h` 已列在 `.gitignore`，不會被 commit。
+3. 開發板用 USB 線接到標示 **UART** 的 Type-C 孔（序列埠輸出走這個孔）。
+4. 按 PlatformIO 工具列的 →（Upload）燒錄，再按插頭圖示（Serial Monitor）看輸出，鮑率 115200。
+5. 手機連上 WiFi「TOF-Car」，開啟 `http://192.168.4.1/`。
+
+### 編譯環境
+
+- 平台使用 pioarduino 維護的 `platform-espressif32`，鎖定 55.03.313（Arduino core 3.3.13）。PlatformIO 官方的 espressif32 平台停在 Arduino core 2.x。
+- `esp32s3` 環境：實車用，N32R8V 的 Flash 與 PSRAM 都是 Octal，所以設定 `memory_type = opi_opi`；設錯會開機後不停重開。
+- `wokwi` 環境：給 Wokwi 模擬器用的 4 MB Quad Flash 設定，WiFi 改連虛擬的 `Wokwi-GUEST`。
+- 校正參數（伺服方向 `SERVO_DIR`、PWM 上限 `PWM_MAX`、各距離門檻）都在 `include/config.h`。
+
+### Wokwi 模擬
+
+不接實體板子，把編譯好的韌體放進 Wokwi 模擬的 ESP32-S3 執行。電路在 `diagram.json`：
+
+| 實際元件 | 模擬方式 |
+|----------|----------|
+| VL53L0X ×2 | 自製模擬晶片 `chips/vl53l0x.chip.c`（Wokwi 沒有這個零件）。模擬期間點選晶片可拖動距離滑桿 |
+| SG90 | Wokwi 內建伺服機，PWM 同時接到前方晶片的 `SERVO` 腳，晶片依脈寬換算角度 |
+| L298N 與馬達 | 6 顆 LED：IN1～IN4 看方向，ENA／ENB 的亮度看 PWM |
+| BOOT 鍵 | 藍色按鈕（GPIO0），長按 1 秒重置 |
+
+前方晶片依伺服角度選距離：−80～−30° 用 `leftMm`、−30～+30° 用 `frontMm`、+30～+80° 用 `rightMm`；車尾晶片只用 `frontMm`。滑桿拉到 2000 代表量程內沒有目標，`fail` 設 1 模擬感測器不回應。
+
+使用步驟：
+
+1. VS Code 安裝擴充功能「Wokwi Simulator」，F1 → `Wokwi: Request a new License` 取得授權。
+2. 模擬晶片已編譯好（`chips/vl53l0x.chip.wasm`）。修改 `vl53l0x.chip.c` 後才需要重新編譯，要用 [wokwi-cli](https://github.com/wokwi/wokwi-cli)（第一次會自動下載 WASI-SDK）：
+
+   ```powershell
+   wokwi-cli chip compile chips/vl53l0x.chip.c -o chips/vl53l0x.chip.wasm
+   ```
+
+3. 編譯韌體的 `wokwi` 環境：PlatformIO 側邊欄 → `wokwi` → Build（或 `pio run -e wokwi`）。
+4. F1 → `Wokwi: Start Simulator`。序列埠輸出顯示在 VS Code 的終端機。
+5. 電腦瀏覽器開 `http://localhost:8180/` 操控（`wokwi.toml` 把這個埠轉到模擬 ESP32 的 80 埠）。
+
+模擬不到的部分：馬達實際轉速與車體運動、I²C 線路雜訊、供電壓降、WiFi 實際延遲。這些仍要靠實車測試。
+
 ## 專案結構
 
 ```text
@@ -100,6 +161,13 @@
 │   ├── 實體架構.png
 │   ├── IDEF0 功能模組架構圖/        # A0～A6
 │   └── Grafcet 離散事件控制邏輯/    # G0～G6、G21、G33
+├── firmware/                        # ESP32-S3 韌體（PlatformIO 專案，用 VS Code 開這個資料夾）
+│   ├── platformio.ini
+│   ├── wokwi.toml、diagram.json     # Wokwi 模擬器設定與電路
+│   ├── chips/                       # VL53L0X 模擬晶片
+│   ├── include/                     # config.h、secrets.h.example
+│   ├── src/                         # Grafcet 與 FB
+│   └── web/index.html               # 手機網頁
 ├── 模擬器/
 │   └── index.html                   # 2D 避障模擬網頁（瀏覽器直接開啟）
 └── images/                          # 元件照片
@@ -110,6 +178,6 @@
 ## 後續規劃
 
 1. 補齊 VL53L0X 與 GPIO 擴充底板，依[組裝與接線步驟.md](組裝與接線步驟.md)完成組裝與分段上電測試
-2. 依第 7 章的合成規則實作韌體（每張 Grafcet 合成為 `grafcetN()`／`actionN()`）
-3. 實作手機控制網頁
+2. 在 Wokwi 模擬器上執行韌體，確認開機、掃描、避障與網頁操控流程
+3. 實車燒錄，校正 `config.h` 的參數
 4. 依第 8 章完成整合驗證（斷線停車、前後防撞、協助繞行、掃描週期、操控延遲）

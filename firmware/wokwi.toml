@@ -1,0 +1,18 @@
+# Wokwi for VS Code 設定（用 VS Code 開啟 firmware 資料夾，F1 → Wokwi: Start Simulator）
+# 先用 PlatformIO 編譯 wokwi 環境：pio run -e wokwi
+[wokwi]
+version = 1
+# firmware.factory.bin = bootloader + 分割表 + 程式的完整映像（pioarduino 編譯時自動產生）
+firmware = '.pio/build/wokwi/firmware.factory.bin'
+elf = '.pio/build/wokwi/firmware.elf'
+
+# VL53L0X 模擬晶片（Wokwi 沒有內建零件），原始碼在 chips/vl53l0x.chip.c
+# 編譯：wokwi-cli chip compile chips/vl53l0x.chip.c -o chips/vl53l0x.chip.wasm
+[[chip]]
+name = 'vl53l0x'
+binary = 'chips/vl53l0x.chip.wasm'
+
+# 把電腦的 http://localhost:8180 轉到模擬 ESP32 的 80 埠（手機操控頁面）
+[[net.forward]]
+from = "localhost:8180"
+to = "target:80"

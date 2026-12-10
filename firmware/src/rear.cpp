@@ -1,0 +1,108 @@
+#include "rear.h"
+
+#include <Arduino.h>
+
+#include "tof.h"
+
+RearData g_rear;
+
+// ---------------- A63 平滑後方距離 ----------------
+
+static uint16_t hist[REAR_MEDIAN_N];
+static uint8_t hist_n;          // 已存的有效筆數（最多 REAR_MEDIAN_N）
+static uint8_t hist_pos;
+static uint8_t invalid_run;     // 連續無效次數
+
+static uint16_t median(const uint16_t *v, uint8_t n) {
+    uint16_t a[REAR_MEDIAN_N];
+    for (uint8_t i = 0; i < n; i++) a[i] = v[i];
+    for (uint8_t i = 1; i < n; i++) {   // 最多 3 筆，插入排序即可
+        uint16_t x = a[i];
+        int8_t j = i - 1;
+        while (j >= 0 && a[j] > x) {
+            a[j + 1] = a[j];
+            j--;
+        }
+        a[j + 1] = x;
+    }
+    return a[n / 2];
+}
+
+void rear_smooth(const RangeSample &s, RearData &out, uint32_t now) {
+    if (s.flag == RF_INVALID) {
+        if (invalid_run < 255) invalid_run++;
+        if (invalid_run >= REAR_INVALID_LIMIT) {
+            out.valid = false;
+            hist_n = 0;   // 恢復後重新累積，不混用失效前的舊資料
+        }
+    } else {
+        invalid_run = 0;
+        hist[hist_pos] = s.mm;
+        hist_pos = (hist_pos + 1) % REAR_MEDIAN_N;
+        if (hist_n < REAR_MEDIAN_N) hist_n++;
+        uint16_t buf[REAR_MEDIAN_N];
+        for (uint8_t i = 0; i < hist_n; i++) buf[i] = hist[i];
+        out.dist_mm = median(buf, hist_n);
+        out.valid = true;
+    }
+    out.ts = now;
+}
+
+// ---------------- G6 感測後方距離（6.10 節） ----------------
+
+static bool X60, X61, X62, X63, X64;
+static uint32_t t_in;
+static uint32_t t_start;
+static uint32_t last_poll;
+static RangeSample sample;
+static bool start_ok, data_ready, read_done, marked, published;
+
+static void go(bool &from, bool &to, uint32_t now) {
+    from = false;
+    to = true;
+    t_in = now;
+    start_ok = data_ready = read_done = marked = published = false;
+}
+
+void rear_reset() {
+    X60 = true;
+    X61 = X62 = X63 = X64 = false;
+    t_in = millis();
+    start_ok = data_ready = read_done = marked = published = false;
+    hist_n = hist_pos = invalid_run = 0;
+    g_rear = RearData{0, false, 0};   // 第一筆有效值出現前不允許後退
+}
+
+void grafcet6(uint32_t now) {
+    if (X60 && start_ok) go(X60, X61, now);
+    else if (X61 && data_ready) go(X61, X62, now);
+    else if (X61 && !data_ready && now - t_in >= TOF_TIMEOUT_MS) go(X61, X64, now);
+    else if (X62 && read_done) go(X62, X63, now);
+    else if (X64 && marked) go(X64, X63, now);
+    else if (X63 && published) go(X63, X60, now);
+}
+
+void action6(uint32_t now) {
+    if (X60 && !start_ok) {   // A61 啟動單次量測
+        t_start = now;
+        tof_start(TOF_REAR);
+        start_ok = true;
+        last_poll = now;
+    }
+    if (X61 && now - last_poll >= 1) {   // A61 等待完成
+        last_poll = now;
+        data_ready = tof_data_ready(TOF_REAR);
+    }
+    if (X62 && !read_done) {   // A61、A62
+        sample = validate_range(tof_read_mm(TOF_REAR), t_start);
+        read_done = true;
+    }
+    if (X64 && !marked) {   // A62 標記無效
+        sample = RangeSample{0, RF_INVALID, t_start};
+        marked = true;
+    }
+    if (X63 && !published) {   // A63 平滑並發布
+        rear_smooth(sample, g_rear, now);
+        published = true;
+    }
+}
