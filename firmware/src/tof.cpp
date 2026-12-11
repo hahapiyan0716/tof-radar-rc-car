@@ -86,6 +86,9 @@ bool tof_start(TofId id) {
     VL53L0X &s = sensors[id];
     // 先清除上一次的完成旗標，data_ready 才不會讀到舊結果
     s.writeReg(VL53L0X::SYSTEM_INTERRUPT_CLEAR, 0x01);
+    // 第一筆就沒有回應（線路鬆脫、感測器失效）時不再送後面 7 筆：
+    // 每筆失敗的交易 ESP32 核心都會印一行錯誤，序列埠塞滿後 loop() 會被拖慢
+    if (s.last_status != 0) return false;
     // 以下與函式庫 readRangeSingleMillimeters() 的啟動部分相同，但不等待完成
     s.writeReg(0x80, 0x01);
     s.writeReg(0xFF, 0x01);
@@ -105,6 +108,8 @@ bool tof_data_ready(TofId id) {
     if (s.last_status != 0) return false;
     return (st & 0x07) != 0;
 }
+
+bool tof_bus_ok(TofId id) { return sensors[id].last_status == 0; }
 
 uint16_t tof_read_mm(TofId id) {
 #if TEST_REAR_FAIL

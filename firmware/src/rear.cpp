@@ -55,43 +55,49 @@ static uint32_t t_in;
 static uint32_t t_start;
 static uint32_t last_poll;
 static RangeSample sample;
-static bool start_ok, data_ready, read_done, marked, published;
+static bool start_tried, start_ok, data_ready, poll_fail, read_done, marked, published;
+static bool fail_reported;      // 已印過「失效」，恢復時才印「恢復」
 
 static void go(bool &from, bool &to, uint32_t now) {
     from = false;
     to = true;
     t_in = now;
-    start_ok = data_ready = read_done = marked = published = false;
+    start_tried = start_ok = data_ready = poll_fail = read_done = marked = published = false;
 }
 
 void rear_reset() {
     X60 = true;
     X61 = X62 = X63 = X64 = false;
     t_in = millis();
-    start_ok = data_ready = read_done = marked = published = false;
+    start_tried = start_ok = data_ready = poll_fail = read_done = marked = published = false;
     hist_n = hist_pos = invalid_run = 0;
+    fail_reported = false;
     g_rear = RearData{0, false, 0};   // 第一筆有效值出現前不允許後退
 }
 
 void grafcet6(uint32_t now) {
-    if (X60 && start_ok) go(X60, X61, now);
+    if (X60 && start_tried && start_ok) go(X60, X61, now);
+    else if (X60 && start_tried && !start_ok) go(X60, X64, now);   // start_fail：感測器沒有回應，不必等 60 ms 逾時
     else if (X61 && data_ready) go(X61, X62, now);
+    else if (X61 && poll_fail) go(X61, X64, now);   // 量測中途斷線，不必等到 60 ms 逾時
     else if (X61 && !data_ready && now - t_in >= TOF_TIMEOUT_MS) go(X61, X64, now);
     else if (X62 && read_done) go(X62, X63, now);
     else if (X64 && marked) go(X64, X63, now);
-    else if (X63 && published) go(X63, X60, now);
+    // 失效期間降低重試頻率：每次失敗的 I2C 交易都會讓 ESP32 核心印一行錯誤
+    else if (X63 && published && (g_rear.valid || now - t_in >= REAR_RETRY_MS)) go(X63, X60, now);
 }
 
 void action6(uint32_t now) {
-    if (X60 && !start_ok) {   // A61 啟動單次量測
+    if (X60 && !start_tried) {   // A61 啟動單次量測
         t_start = now;
-        tof_start(TOF_REAR);
-        start_ok = true;
+        start_ok = tof_start(TOF_REAR);
+        start_tried = true;
         last_poll = now;
     }
     if (X61 && now - last_poll >= 1) {   // A61 等待完成
         last_poll = now;
         data_ready = tof_data_ready(TOF_REAR);
+        poll_fail = !tof_bus_ok(TOF_REAR);
     }
     if (X62 && !read_done) {   // A61、A62
         sample = validate_range(tof_read_mm(TOF_REAR), t_start);
@@ -102,7 +108,16 @@ void action6(uint32_t now) {
         marked = true;
     }
     if (X63 && !published) {   // A63 平滑並發布
+        bool was_valid = g_rear.valid;
         rear_smooth(sample, g_rear, now);
         published = true;
+        // 開機時 valid 由 false 變 true 不算恢復，只在報過失效之後才印
+        if (was_valid && !g_rear.valid) {
+            Serial.println("[rear] 車尾感測失效，禁止後退");
+            fail_reported = true;
+        } else if (fail_reported && g_rear.valid) {
+            Serial.printf("[rear] 車尾感測恢復（%u mm）\r\n", (unsigned)g_rear.dist_mm);
+            fail_reported = false;
+        }
     }
 }
