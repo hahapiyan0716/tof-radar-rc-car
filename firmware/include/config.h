@@ -50,6 +50,7 @@ constexpr uint16_t REAR_BLOCK_DIST = 250;
 // ---------- 車尾平滑（A63） ----------
 constexpr uint8_t REAR_MEDIAN_N = 3;
 constexpr uint8_t REAR_INVALID_LIMIT = 3;     // 連續 3 次無效 → RearData.valid = false
+constexpr uint32_t REAR_RETRY_MS = 100;       // 失效期間每隔多久重試一次量測（G6 X63）
 
 // ---------- 避障動作持續時間（A333，ms） ----------
 constexpr uint32_t TURN_MS = 300;

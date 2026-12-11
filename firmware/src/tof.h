@@ -13,6 +13,7 @@ bool tof_init_pair();
 bool tof_start(TofId id);
 bool tof_data_ready(TofId id);
 uint16_t tof_read_mm(TofId id);
+bool tof_bus_ok(TofId id);   // 上一筆 I2C 交易是否成功（感測器有回應）
 
 // A122／A62：8190、8191 → 超量程（以 RANGE_MAX 代入）；65535、TOF_ERR → 無效
 RangeSample validate_range(uint16_t raw, uint32_t ts);
