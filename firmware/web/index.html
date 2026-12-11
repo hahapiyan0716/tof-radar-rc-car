@@ -31,7 +31,7 @@
   .pad button{border:1px solid var(--line);border-radius:14px;background:var(--card);font-size:26px;color:var(--ink);touch-action:none}
   .pad button.down{background:var(--ink);color:#fff}
   .pad button[data-d="S"]{font-size:15px;color:var(--stop)}
-  .pad.off{opacity:.35;pointer-events:none}
+  .pad.off,.card.off{opacity:.35;pointer-events:none}
   input[type=range]{flex:1}
   .mute{color:var(--mute);font-size:12px}
 </style>
@@ -43,7 +43,7 @@
   <div id="fault" class="banner"></div>
   <div id="trap" class="banner">受困：周圍空間不足，請把車移到空曠處</div>
 
-  <div class="card row">
+  <div id="ctl" class="card row">
     <div class="seg"><button id="mMANUAL" class="sel">手動</button><button id="mAUTO">自動</button></div>
     <label class="sw"><input id="assist" type="checkbox" checked>協助避障</label>
   </div>
@@ -76,6 +76,7 @@ const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).
 let ws = null, synced = false, mode = 'MANUAL';
 let held = null, resendTimer = null;   // G21：目前按住的方向
 let lastScan = null, lastStatus = null;
+let faulted = false;   // 安全停止中：車子不再送狀態，畫面上的資料都是失效前的舊值
 
 function send(o){ if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
 function sendDrive(d){ send({t:'drive', dir:d, spd:+$('spd').value}); }
@@ -98,7 +99,7 @@ function connect(){
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     if (m.t === 'status') onStatus(m);
     else if (m.t === 'scan') { lastScan = m; draw(); }
-    else if (m.t === 'fault') { $('fault').textContent = '安全停止：' + faultText(m.why) + '。長按車上的 BOOT 鍵 1 秒重置'; $('fault').classList.add('show'); }
+    else if (m.t === 'fault') onFault(m);
   };
 }
 
@@ -137,7 +138,24 @@ $('assist').onchange = e => sendAssist(e.target.checked);
 $('spd').oninput = e => { $('spdv').textContent = e.target.value; };
 
 // ---------- 狀態顯示 ----------
+// 安全停止（G0 X7）期間 G5 不再送狀態，畫面會停在失效前的距離與指令，容易誤以為一切正常，
+// 所以把資料改成「—」並變灰，方向鍵與模式切換也停用（X7 期間車子本來就不接收指令）
+function onFault(m){
+  faulted = true;
+  if (held) release();
+  $('fault').textContent = '安全停止：' + faultText(m.why) + '。長按車上的 BOOT 鍵 1 秒重置';
+  $('fault').classList.add('show');
+  $('trap').classList.remove('show');
+  $('pad').classList.add('off');
+  $('ctl').classList.add('off');
+  for (const id of ['sF', 'sB']) { $(id).textContent = '—'; $(id).style.color = css('--off'); }
+  $('sC').textContent = '停止';
+  draw();
+}
+
 function onStatus(m){
+  faulted = false;   // 重置後第一筆狀態就恢復正常顯示
+  $('ctl').classList.remove('off');
   lastStatus = m;
   if (!synced) { $('assist').checked = m.assist; synced = true; }
   else if ($('assist').checked !== m.assist && document.activeElement !== $('assist')) $('assist').checked = m.assist;
@@ -172,18 +190,23 @@ function draw(){
   if (lastScan) {
     const pts = lastScan.pts.map(([a, d]) => { const t = a * Math.PI / 180, r = (d < 0 ? MAX : d) * k; return {x: cx + r * Math.sin(t), y: cy - r * Math.cos(t), d}; });
     g.beginPath(); g.moveTo(cx, cy); pts.forEach(p => g.lineTo(p.x, p.y)); g.closePath();
-    g.fillStyle = 'rgba(31,111,139,.12)'; g.fill();
+    g.fillStyle = faulted ? 'rgba(154,162,158,.12)' : 'rgba(31,111,139,.12)'; g.fill();
     for (const p of pts) {
-      g.fillStyle = p.d < 0 ? css('--off') : p.d < 300 ? css('--stop') : p.d < 350 ? css('--warn') : css('--acc');
+      g.fillStyle = faulted || p.d < 0 ? css('--off') : p.d < 300 ? css('--stop') : p.d < 350 ? css('--warn') : css('--acc');
       g.beginPath(); g.arc(p.x, p.y, 5, 0, 7); g.fill();
     }
   }
   // 車體與後方距離
   g.fillStyle = css('--ink'); g.fillRect(cx - 14, cy - 10, 28, 36);
-  if (lastStatus) {
+  if (lastStatus && !faulted) {
     g.fillStyle = css(HZ_COLOR[lastStatus.rhz]); g.fillRect(cx - 14, cy + 28, 28, 4);
     g.fillStyle = css('--mute');
     g.fillText(lastStatus.rear < 0 ? '後方失效' : '後 ' + lastStatus.rear + ' mm', cx + 20, cy + 32);
+  }
+  if (faulted) {   // 舊的掃描點仍畫出來（灰色），讓使用者知道失效前看到什麼，但標明已停止更新
+    g.fillStyle = css('--stop'); g.font = 'bold 13px system-ui';
+    g.fillText('感測已停止', 4, 16);
+    g.fillText('畫面為失效前的資料', 4, 34);
   }
 }
 
