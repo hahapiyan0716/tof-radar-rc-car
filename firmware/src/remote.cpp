@@ -184,7 +184,11 @@ static bool cmd_validate(const CmdFields &f) {
 }
 
 // A23：逾時 500 ms → LINK_LOST
-static bool link_lost_check(uint32_t now, uint32_t last_rx) { return now - last_rx >= LINK_TIMEOUT_MS; }
+// last_rx 是 AsyncTCP 工作（另一個執行緒）收到訊息時的 millis()，可能比 loop() 開頭取的 now 還晚。
+// 用無號相減時，now - last_rx = -1 會變成 4294967295 而誤判斷線，所以轉成有號再比較。
+static bool link_lost_check(uint32_t now, uint32_t last_rx) {
+    return (int32_t)(now - last_rx) >= (int32_t)LINK_TIMEOUT_MS;
+}
 
 static Dir dir_from_char(char c) {
     switch (c) {
@@ -236,6 +240,7 @@ static bool X20, X21, X22, X23, X24;
 static uint32_t last_rx;
 static CmdFields fields;
 static uint32_t msg_ts;
+static uint32_t lost_gap_ms;   // 判定斷線時距上一則訊息的時間（除錯用）
 // 轉移條件
 static bool client_connected, link_lost, msg_arrived, event_queued, cmd_valid, cmd_invalid;
 
@@ -276,11 +281,12 @@ void action2(uint32_t now) {
         bool pending = xQueuePeek(rx_queue, &m, 0) == pdTRUE;
         uint32_t latest = pending && (int32_t)(m.ts - last_rx) > 0 ? m.ts : last_rx;
         link_lost = link_lost_check(now, latest);
+        if (link_lost) lost_gap_ms = now - latest;
         msg_arrived = pending;
     }
     if (X22 && !event_queued) {   // A24 斷線 → STOP 事件
         evq_push(event_make_stop(now));
-        Serial.println("[remote] 連線逾時，產生 STOP 事件");
+        Serial.printf("[remote] 連線逾時（%lu ms 沒有收到訊息），產生 STOP 事件\r\n", (unsigned long)lost_gap_ms);
         event_queued = true;
     }
     if (X23 && !cmd_valid && !cmd_invalid) {   // A221 → A222 → A223
