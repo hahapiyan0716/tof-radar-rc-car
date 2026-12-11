@@ -131,6 +131,12 @@ static Dir esc_dir;             // 迴轉方向鎖定（DIR_STOP = 尚未鎖定�
 static uint32_t scan_at_wait;   // X336 進入時的 scan_id
 
 static void go33(bool &from, bool &to, uint32_t now) {
+#if DEBUG_SERIAL
+    // 除錯：X336 實際等了多久（設計上最多約兩趟掃描）
+    if (&from == &X336)
+        Serial.printf("[G33] X336 等新掃描 %lu ms（scan %lu → %lu）\r\n", (unsigned long)(now - t33_in),
+                      (unsigned long)scan_at_wait, (unsigned long)g_radar.scan_id);
+#endif
     from = false;
     to = true;
     t33_in = now;
