@@ -8,7 +8,7 @@ void motion_reset();
 void grafcet4(uint32_t now);
 void action4(uint32_t now);
 uint8_t motion_step();
-uint8_t motion_pwm();         // 目前 PWM（除錯用）
+uint8_t motion_pwm();         // 目前 PWM（除錯輸出；G6 也用它判斷車子是否停止）
 
 bool reverse_guard(Dir prev, Dir next);                       // A41
 void motor_set_dir(Dir dir);                                  // A42

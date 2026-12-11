@@ -6,6 +6,7 @@
 
 static VL53L0X sensors[2];
 static uint8_t stop_variable[2];   // 單次量測啟動時需要的值，函式庫把它設為 private，這裡自己讀一份
+static bool rear_ready;            // 車尾感測器已完成初始化（開機失敗時由 G6 重試）
 
 // 與 Pololu 函式庫 init() 相同的讀法：取得 stop_variable
 static uint8_t read_stop_variable(VL53L0X &s) {
@@ -42,6 +43,7 @@ bool tof_init_pair() {
 
     VL53L0X &front = sensors[TOF_FRONT];
     VL53L0X &rear = sensors[TOF_REAR];
+    rear_ready = false;
     front.setBus(&Wire);
     rear.setBus(&Wire);
 
@@ -72,14 +74,28 @@ bool tof_init_pair() {
     digitalWrite(PIN_XSHUT_REAR, HIGH);
     delay(10);
 
-    // 4. 初始化車尾感測器，維持 0x29
+    // 4. 初始化車尾感測器，維持 0x29。
+    //    失敗時不回報 init_fail：與運轉中車尾失效一樣降級（只禁止後退），由 G6 X60 每 REAR_RETRY_MS 重試初始化
     rear.setAddress(TOF_ADDR_REAR);
-    if (!rear.init() || !setup_sensor(rear, TOF_REAR)) {
-        Serial.println("[tof] 車尾感測器初始化失敗");
-        return false;
+    rear.setTimeout(TOF_TIMEOUT_MS);
+    rear_ready = rear.init() && setup_sensor(rear, TOF_REAR);
+    if (rear_ready) {
+        Serial.println("[tof] 兩顆感測器初始化完成（前 0x30、後 0x29）");
+    } else {
+        Serial.println("[tof] 前方感測器初始化完成；車尾感測器初始化失敗，禁止後退並持續重試");
     }
-    Serial.println("[tof] 兩顆感測器初始化完成（前 0x30、後 0x29）");
     return true;
+}
+
+bool tof_rear_ready() { return rear_ready; }
+
+bool tof_init_rear() {
+    VL53L0X &rear = sensors[TOF_REAR];
+    // 先用一次空交易確認有沒有回應：沒接時只失敗這一筆（ESP32 核心印一行錯誤），不跑完整的 init()
+    if (!i2c_present(TOF_ADDR_REAR)) return false;
+    rear.setTimeout(TOF_TIMEOUT_MS);   // init() 內的校正也受逾時保護，避免感測器異常時卡住 loop()
+    rear_ready = rear.init() && setup_sensor(rear, TOF_REAR);
+    return rear_ready;
 }
 
 bool tof_start(TofId id) {

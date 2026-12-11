@@ -6,8 +6,11 @@ enum TofId : uint8_t { TOF_FRONT = 0, TOF_REAR = 1 };
 
 constexpr uint16_t TOF_ERR = 65534;   // I2C 錯誤（與函式庫逾時的 65535 一樣視為無效）
 
-// G0 X0：依 XSHUT 順序初始化兩顆感測器（1.6 節），任一顆失敗回傳 false
+// G0 X0：依 XSHUT 順序初始化兩顆感測器（1.6 節）。前方失敗回傳 false（init_fail）；
+// 車尾失敗仍回傳 true，以 tof_rear_ready() 查詢，由 G6 呼叫 tof_init_rear() 重試
 bool tof_init_pair();
+bool tof_rear_ready();
+bool tof_init_rear();
 
 // A121／A61：非阻塞的單次量測。start → 每輪輪詢 data_ready → read
 bool tof_start(TofId id);
