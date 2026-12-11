@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 
+#include "motion.h"
 #include "tof.h"
 
 RearData g_rear;
@@ -90,7 +91,15 @@ void grafcet6(uint32_t now) {
 void action6(uint32_t now) {
     if (X60 && !start_tried) {   // A61 啟動單次量測
         t_start = now;
-        start_ok = tof_start(TOF_REAR);
+        if (!tof_rear_ready()) {
+            // 開機時車尾初始化失敗：先重試初始化，失敗就當作這次無效（start_fail），與運轉中失效相同處理。
+            // 感測器接上時 init() 的校正會阻塞 loop() 約 100 ms，所以只在馬達停止（PWM = 0）時才重試，
+            // 不讓車子在感測與指令都暫停的狀態下行駛
+            start_ok = motion_pwm() == 0 && tof_init_rear() && tof_start(TOF_REAR);
+            if (start_ok) Serial.println("[rear] 車尾感測器初始化完成，恢復量測");
+        } else {
+            start_ok = tof_start(TOF_REAR);
+        }
         start_tried = true;
         last_poll = now;
     }

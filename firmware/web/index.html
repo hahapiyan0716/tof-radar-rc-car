@@ -103,7 +103,7 @@ function connect(){
   };
 }
 
-function faultText(w){ return w === 'init_fail' ? '感測器初始化失敗（檢查接線）' : w === 'tof_timeout' ? '前方感測器失效' : w; }
+function faultText(w){ return w === 'init_fail' ? '前方感測器初始化失敗（檢查接線）' : w === 'tof_timeout' ? '前方感測器失效' : w; }
 
 // 心跳：每 200 ms（X210）
 setInterval(() => send({t:'hb'}), 200);
