@@ -83,7 +83,7 @@ static void action0(uint32_t now) {
         if (now - last_fault_msg >= 1000 || last_fault_msg == 0) {   // 進入時送一次，之後每秒重送給新連上的手機
             last_fault_msg = now;
             report_send_fault(fault_why);
-            Serial.printf("[G0] X7 安全停止（%s），長按 BOOT 鍵 1 秒重置\n", fault_why);
+            Serial.printf("[G0] X7 安全停止（%s），長按 BOOT 鍵 1 秒重置\r\n", fault_why);
         }
     } else {
         last_fault_msg = 0;
@@ -99,7 +99,7 @@ static void debug_print(uint32_t now) {
     last = now;
     if (X7 || X0) return;
     Serial.printf("[st] %s%s cmd=%s spd=%u pwm=%u | L/F/R=%u/%u/%u rear=%d %s/%s | G1=X%u G2=X%u G3=X%u G33=X%u G4=X%u | "
-                  "scan=%lu loop_max=%luus ws=%u\n",
+                  "scan=%lu loop_max=%luus ws=%u\r\n",
                   g_status.mode == MODE_AUTO ? "AUTO" : "MANUAL", g_status.assist ? "+assist" : "",
                   dir_str(g_cmd.dir), (unsigned)g_cmd.speed, (unsigned)motion_pwm(), (unsigned)g_radar.sector_min[SEC_L],
                   (unsigned)g_radar.sector_min[SEC_F], (unsigned)g_radar.sector_min[SEC_R],

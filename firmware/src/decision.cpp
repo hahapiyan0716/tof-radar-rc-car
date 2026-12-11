@@ -287,7 +287,7 @@ void action3(uint32_t now) {
             manual_dir = DIR_STOP;
             manual_speed = 0;
             cand = MotionCmd{DIR_STOP, 0, 0, SRC_MANUAL};
-            Serial.printf("[mode] 切換到 %s（先停車）\n", g_status.mode == MODE_AUTO ? "AUTO" : "MANUAL");
+            Serial.printf("[mode] 切換到 %s（先停車）\r\n", g_status.mode == MODE_AUTO ? "AUTO" : "MANUAL");
         } else {
             cand = candidate_for_mode();
         }

@@ -48,9 +48,9 @@ static void on_ws_message(const uint8_t *data, size_t len) {
 static void on_ws_event(AsyncWebSocket *, AsyncWebSocketClient *client, AwsEventType type, void *arg,
                         uint8_t *data, size_t len) {
     if (type == WS_EVT_CONNECT) {
-        Serial.printf("[ws] 用戶端 %lu 連線\n", (unsigned long)client->id());
+        Serial.printf("[ws] 用戶端 %lu 連線\r\n", (unsigned long)client->id());
     } else if (type == WS_EVT_DISCONNECT) {
-        Serial.printf("[ws] 用戶端 %lu 離線\n", (unsigned long)client->id());
+        Serial.printf("[ws] 用戶端 %lu 離線\r\n", (unsigned long)client->id());
     } else if (type == WS_EVT_DATA) {
         AwsFrameInfo *info = (AwsFrameInfo *)arg;
         // 只接受單一 frame 的完整文字訊息
@@ -75,7 +75,7 @@ void remote_begin() {
 #else
     WiFi.mode(WIFI_AP);
     if (WiFi.softAP(AP_SSID, AP_PASS)) {
-        Serial.printf("[wifi] AP「%s」已啟動，手機連線後開啟 http://%s/\n", AP_SSID,
+        Serial.printf("[wifi] AP「%s」已啟動，手機連線後開啟 http://%s/\r\n", AP_SSID,
                       WiFi.softAPIP().toString().c_str());
     } else {
         Serial.println("[wifi] AP 啟動失敗（密碼至少 8 碼）");
