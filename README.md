@@ -111,14 +111,14 @@
 
 1. 在 VS Code 用「File → Open Folder」開啟 **`firmware` 資料夾**（不是整個專案資料夾），PlatformIO 才會認得這個專案。第一次開啟會自動下載平台與函式庫，需要幾分鐘。
 2. 把 `firmware/include/secrets.h.example` 複製一份，改名為 `secrets.h`，修改 WiFi 密碼（至少 8 碼）。`secrets.h` 已列在 `.gitignore`，不會被 commit。
-3. 開發板用 USB 線接到標示 **UART** 的 Type-C 孔（序列埠輸出走這個孔）。
+3. 開發板用 USB 線接到標示 **USB-UART** 的 Type-C 孔（序列埠輸出走這個孔，不是 MCU USB）。開發板插在擴充底板上也插得進去，燒錄時不用拆下來；車上燒錄時先關總開關，只用 USB 供電。
 4. 按 PlatformIO 工具列的 →（Upload）燒錄，再按插頭圖示（Serial Monitor）看輸出，鮑率 115200。
 5. 手機連上 WiFi「TOF-Car」，開啟 `http://192.168.4.1/`。
 
 ### 編譯環境
 
 - 平台使用 pioarduino 維護的 `platform-espressif32`，鎖定 55.03.313（Arduino core 3.3.13）。PlatformIO 官方的 espressif32 平台停在 Arduino core 2.x。
-- `esp32s3` 環境：實車用，N32R8V 的 Flash 與 PSRAM 都是 Octal，所以設定 `memory_type = opi_opi`；設錯會開機後不停重開。
+- `esp32s3` 環境：實車用，開發板模組是 ESP32-S3-WROOM-1-N16R8（模組上印「MCN16R8」），Flash 是 Quad、PSRAM 是 Octal，所以設定 `memory_type = qio_opi`、`flash_size = 16MB`；設錯會開機後不停重開。換成其他型號的開發板時要跟著改（例如 N32R8V 要用 `opi_opi`）。
 - `wokwi` 環境：給 Wokwi 模擬器用的 4 MB Quad Flash 設定，WiFi 改連虛擬的 `Wokwi-GUEST`。
 - 校正參數（伺服方向 `SERVO_DIR`、PWM 上限 `PWM_MAX`、各距離門檻）都在 `include/config.h`。
 
