@@ -78,7 +78,7 @@
 | 5 | 功能方塊（FB）、介面結構、事件優先權、WebSocket JSON 協定 |
 | 6 | 功能架構（行為）：9 張 Grafcet 的步驟—動作—轉移表 |
 | 7 | 軟體合成規劃 |
-| 8 | 驗證規劃：模型審查清單、Token 模擬情境、整合測試標準、模擬驗證結果 |
+| 8 | 驗證規劃：模型審查清單、Token 模擬情境、整合測試標準、模擬驗證結果、實車分模組測試 |
 
 ## 避障模擬器
 
@@ -150,6 +150,34 @@
 
 模擬不到的部分：馬達實際轉速與車體運動、I²C 線路雜訊、供電壓降、WiFi 實際延遲。這些仍要靠實車測試。
 
+### 分模組測試（實車）
+
+完整韌體開機時一定要讀到前方 VL53L0X，否則直接進入安全停止，其他模組都不會啟動。所以組裝時先用 `bench/` 底下的測試程式，一次只測一個模組（設計文件 8.5 節）。每個測試程式取代 `src/main.cpp`，只執行要測的 Grafcet，其餘模組照常編譯，測到的就是實車會執行的程式碼。
+
+| 環境 | 測什麼 | 要接的硬體 | 序列埠指令 |
+|------|--------|------------|------------|
+| `bench_a3` | A3 決策（含 A122、A133、A63）的自我測試，印出 PASS／FAIL | 不用接 | `run` 重跑 |
+| `bench_a4` | A4 馬達：方向、PWM 漸進、換向保護 | L298N、馬達（輪子離地、開電池） | `f`／`b`／`l`／`r` [速度]、`s`、`t` |
+| `bench_a1` | A1 前方雷達：伺服方向、量測、G1 掃描 | SG90、前方 VL53L0X（開電池） | `a <角度>`、`sw`、`i2c`、`init`、`m`、`scan`、`s` |
+| `bench_a6` | A6 車尾：XSHUT 錯開位址、更新週期、平滑 | 車尾（建議連同前方）VL53L0X | `v`、`i2c`、`r` |
+| `bench_a2a5` | A2 遙控＋A5 回報：手機網頁、事件、斷線、雷達畫面（假資料） | 只要 ESP32 | `trap`、`rx`、`fault` |
+
+燒錄與開啟序列埠（以 `bench_a4` 為例）：
+
+```powershell
+~/.platformio/penv/Scripts/pio.exe run -e bench_a4 -t upload
+```
+
+```powershell
+~/.platformio/penv/Scripts/pio.exe device monitor -e bench_a4
+```
+
+- 也可以在 PlatformIO 側邊欄展開對應的環境，按 Upload、Monitor。
+- 序列埠監看視窗會顯示自己打的字（`monitor_echo = yes`），輸入指令後按 Enter。
+- 開機訊息若沒看到，按開發板的 RST 鍵重新開機。
+- 測完要換回完整韌體時，燒錄 `esp32s3` 環境。
+- 順序與接線步驟對照見[組裝與接線步驟.md](組裝與接線步驟.md) 第 8 節。
+
 ## 專案結構
 
 ```text
@@ -167,6 +195,7 @@
 │   ├── chips/                       # VL53L0X 模擬晶片
 │   ├── include/                     # config.h、secrets.h.example
 │   ├── src/                         # Grafcet 與 FB
+│   ├── bench/                       # 實車分模組測試程式（取代 main.cpp）
 │   └── web/index.html               # 手機網頁
 ├── 模擬器/
 │   └── index.html                   # 2D 避障模擬網頁（瀏覽器直接開啟）
