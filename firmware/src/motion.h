@@ -6,13 +6,13 @@
 // 輸出：L298N 的方向腳位與 PWM
 //
 // G4 只有三個步驟：
-//   X40 停止 → X41 換向保護（必要時先停 100 ms）→ X42 輸出方向與 PWM（漸進加速）
+//   X40 停止（主動煞車）→ X41 換向保護（必要時先煞車 100 ms，起步前放開煞車 2 ms）→ X42 輸出方向與 PWM（漸進加速）
 // ============================================================================
 #pragma once
 #include "types.h"
 
 void motion_begin();          // G0 X0：設定方向腳位為輸出、ENA/ENB 綁定 LEDC 通道，並立即停止
-void motion_halt();           // G0 X7 或 X40：PWM 歸零、方向腳位全部歸零
+void motion_halt();           // G0 X7、X40、X41：主動煞車（方向腳位全部歸零、ENA／ENB = BRAKE_DUTY）
 void motion_reset();          // G0 X0：G4 回到 X40
 void grafcet4(uint32_t now);  // G4 轉移條件判斷
 void action4(uint32_t now);   // G4 各步驟的動作

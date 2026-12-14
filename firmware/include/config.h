@@ -95,7 +95,13 @@ constexpr uint32_t MOTOR_PWM_FREQ = 1000;     // 馬達 PWM 頻率 1 kHz（L298N
 constexpr uint8_t MOTOR_PWM_BITS = 8;         // PWM 解析度 8 bit → duty 0～255
 constexpr uint8_t PWM_MAX = 160;              // PWM 上限，限制最高車速（待實測）
 constexpr float RAMP_PWM_PER_MS = 1.0f;       // 加速斜率：每 ms 最多增加 1 的 PWM（避免瞬間大電流、車輪打滑）
-constexpr uint32_t REVERSE_DELAY_MS = 100;    // 換向延遲：前進↔後退之間先停 100 ms，保護馬達與驅動板
+constexpr uint32_t REVERSE_DELAY_MS = 100;    // 換向延遲：前進↔後退之間先煞車 100 ms，保護馬達與驅動板
+// 停車用主動煞車（3.5 節）：IN1～IN4 全 0、ENA／ENB = BRAKE_DUTY，L298N 把馬達兩端短接到 GND，比滑行停得快。
+constexpr uint8_t BRAKE_DUTY = 255;           // 煞車時 ENA／ENB 的 duty（255 = 一直導通）
+// 從煞車起步前，先放開煞車（ENA／ENB = 0）至少這麼久，再設定方向。
+// LEDC 改 duty 要等目前的 PWM 週期（1 kHz → 1 ms）結束才生效；不等的話，起步瞬間 EN 仍是 255，
+// 方向腳位一設好馬達就會被全速推動最多 1 ms，違反漸進加速。2 ms = 兩個 PWM 週期，保證新的 duty 已生效。
+constexpr uint32_t BRAKE_RELEASE_MS = 2;
 
 // ---------- LEDC 通道（2.4 節：伺服與馬達必須用不同 timer） ----------
 // LEDC 是 ESP32 的硬體 PWM。同一個 timer 只能有一種頻率，
