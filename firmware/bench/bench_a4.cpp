@@ -58,7 +58,7 @@ static const char *expected_in(Dir d) {
     case DIR_BACK: return "IN1～IN4 = 0 1 0 1，兩輪往後";
     case DIR_LEFT: return "IN1～IN4 = 0 1 1 0，左輪往後、右輪往前";
     case DIR_RIGHT: return "IN1～IN4 = 1 0 0 1，左輪往前、右輪往後";
-    default: return "IN1～IN4 = 0 0 0 0，ENA／ENB = 0（目前是滑行停車）";
+    default: return "IN1～IN4 = 0 0 0 0，ENA／ENB = 255（主動煞車）";
     }
 }
 
