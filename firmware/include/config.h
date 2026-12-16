@@ -19,7 +19,7 @@
 constexpr uint8_t PIN_SDA = 8;          // I²C 資料線，兩顆 VL53L0X 共用
 constexpr uint8_t PIN_SCL = 9;          // I²C 時脈線，兩顆 VL53L0X 共用
 constexpr uint8_t PIN_XSHUT_REAR = 7;   // 車尾 VL53L0X 的 XSHUT：LOW = 關機，HIGH = 開機（錯開 I²C 位址用）
-constexpr uint8_t PIN_SERVO = 18;       // SG90 伺服的訊號線（50 Hz 脈波）
+constexpr uint8_t PIN_SERVO = 14;       // SG90 伺服的訊號線（50 Hz 脈波）；底板內側 GND、5V、IO14 相鄰，SG90 接頭可直接插
 constexpr uint8_t PIN_ENA = 4;          // L298N ENA：左馬達 PWM（調速）
 constexpr uint8_t PIN_IN1 = 5;          // L298N IN1：左馬達方向
 constexpr uint8_t PIN_IN2 = 6;          // L298N IN2：左馬達方向
