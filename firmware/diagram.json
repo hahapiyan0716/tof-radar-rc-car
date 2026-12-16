@@ -35,7 +35,7 @@
     [ "esp:GND.2", "tofF:GND", "black", [] ],
     [ "esp:8", "tofF:SDA", "blue", [] ],
     [ "esp:9", "tofF:SCL", "orange", [] ],
-    [ "esp:18", "tofF:SERVO", "purple", [] ],
+    [ "esp:14", "tofF:SERVO", "purple", [] ],
 
     [ "esp:3V3.2", "tofR:VIN", "red", [] ],
     [ "esp:GND.3", "tofR:GND", "black", [] ],
@@ -43,7 +43,7 @@
     [ "esp:9", "tofR:SCL", "orange", [] ],
     [ "esp:7", "tofR:XSHUT", "gray", [] ],
 
-    [ "esp:18", "servo:PWM", "purple", [] ],
+    [ "esp:14", "servo:PWM", "purple", [] ],
     [ "esp:5V", "servo:V+", "red", [] ],
     [ "esp:GND.4", "servo:GND", "black", [] ],
 
