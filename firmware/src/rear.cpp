@@ -7,7 +7,8 @@
 //                                  └────────────────────────> X63 平滑並發布 g_rear
 //   X63 ──正常時立刻、失效時每 100 ms──> X60
 //
-// 與前方 G1 的差別：不轉伺服、不掃描；失效時只「禁止後退」，不讓整台車安全停止。
+// 與前方 G1 的差別：失效時只「禁止後退」，不讓整台車安全停止；開機初始化失敗時會自己重試。
+// A61～A63 的 FB 與前方共用（tof.cpp）。
 // ============================================================================
 #include "rear.h"
 
@@ -16,53 +17,9 @@
 #include "motion.h"   // motion_pwm()：判斷車子是否停止
 #include "tof.h"
 
-RearData g_rear;   // 車尾距離（單一寫入者：G6 X63）
+RangeData g_rear;   // 車尾距離（單一寫入者：G6 X63）
 
-// ---------------- A63 平滑後方距離 ----------------
-
-static uint16_t hist[REAR_MEDIAN_N];   // 最近幾筆有效值（環狀緩衝區）
-static uint8_t hist_n;          // 已存的有效筆數（最多 REAR_MEDIAN_N）
-static uint8_t hist_pos;        // 下一筆要寫入的位置
-static uint8_t invalid_run;     // 連續無效次數
-
-// 取中位數：複製一份再排序，不改動原陣列
-static uint16_t median(const uint16_t *v, uint8_t n) {
-    uint16_t a[REAR_MEDIAN_N];
-    for (uint8_t i = 0; i < n; i++) a[i] = v[i];
-    for (uint8_t i = 1; i < n; i++) {   // 最多 3 筆，插入排序即可
-        uint16_t x = a[i];
-        int8_t j = i - 1;
-        while (j >= 0 && a[j] > x) {
-            a[j + 1] = a[j];
-            j--;
-        }
-        a[j + 1] = x;
-    }
-    return a[n / 2];   // n = 1 → a[0]；n = 2 → a[1]（兩筆中較大的）；n = 3 → a[1]
-}
-
-// A63：把一筆量測加進平滑器並更新 out
-// 中位數能濾掉單筆突然跳很大或很小的雜訊，又不像平均值那樣被極端值拉走。
-void rear_smooth(const RangeSample &s, RearData &out, uint32_t now) {
-    if (s.flag == RF_INVALID) {
-        if (invalid_run < 255) invalid_run++;   // 避免 uint8_t 溢位回到 0
-        if (invalid_run >= REAR_INVALID_LIMIT) {
-            out.valid = false;
-            hist_n = 0;   // 恢復後重新累積，不混用失效前的舊資料
-        }
-        // 未達連續 3 次時，沿用上一筆的距離與 valid（偶爾一筆失敗不影響）
-    } else {
-        invalid_run = 0;
-        hist[hist_pos] = s.mm;
-        hist_pos = (hist_pos + 1) % REAR_MEDIAN_N;   // 環狀：寫到尾端後回到 0
-        if (hist_n < REAR_MEDIAN_N) hist_n++;
-        uint16_t buf[REAR_MEDIAN_N];
-        for (uint8_t i = 0; i < hist_n; i++) buf[i] = hist[i];
-        out.dist_mm = median(buf, hist_n);
-        out.valid = true;   // 一筆有效值就恢復
-    }
-    out.ts = now;
-}
+static RangeSmoother smoother;   // A63 的平滑歷史
 
 // ---------------- G6 感測後方距離（6.10 節） ----------------
 
@@ -89,9 +46,9 @@ void rear_reset() {
     X61 = X62 = X63 = X64 = false;
     t_in = millis();
     start_tried = start_ok = data_ready = poll_fail = read_done = marked = published = false;
-    hist_n = hist_pos = invalid_run = 0;
+    smoother_reset(smoother);
     fail_reported = false;
-    g_rear = RearData{0, false, 0};   // 第一筆有效值出現前不允許後退
+    g_rear = RangeData{0, false, 0, 0, 0};   // 第一筆有效值出現前不允許後退
 }
 
 // G6 的轉移
@@ -139,7 +96,7 @@ void action6(uint32_t now) {
     }
     if (X63 && !published) {   // A63 平滑並發布
         bool was_valid = g_rear.valid;
-        rear_smooth(sample, g_rear, now);
+        range_smooth(smoother, sample, g_rear, now);
         published = true;
         // 只在狀態改變時印一次訊息，避免序列埠被洗版
         // 開機時 valid 由 false 變 true 不算恢復，只在報過失效之後才印

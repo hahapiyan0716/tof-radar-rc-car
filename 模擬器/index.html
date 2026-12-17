@@ -2,12 +2,13 @@
 <!--
   TOF 雷達自走車模擬器（單一 HTML 檔，用瀏覽器直接開啟即可）
 
-  用途：在買零件、組車之前，用俯視 2D 模擬驗證《系統架構設計》的避障邏輯與第 0 章參數。
-  模擬的範圍：G1 伺服掃描、G6 車尾量測、G33 避障規劃、G3／A34 安全過濾、G4 換向保護與加減速、
-  碰撞偵測；也能切換手動遙控與協助避障、注入感測器故障。
+  用途：用俯視 2D 模擬驗證《系統架構設計》的避障邏輯與第 0 章參數。
+  模擬的範圍：G1 前方量測、G6 車尾量測（兩顆都固定朝向）、G33 避障規劃（鎖定方向原地轉到前方暢通）、
+  G3／A34 安全過濾、G4 換向保護與加減速、碰撞偵測；也能切換手動遙控與協助避障、注入感測器故障。
+  （2026-12-17 起前方感測器改為固定朝前，伺服掃描版本的模擬器留在 Git 歷史中。）
 
   與韌體的關係：這裡是用 JavaScript 依設計文件「另外寫一份」的模型，不是執行韌體本身，
-  數字與步驟編號對應設計文件，但細節（例如 X336 的等待條件）可能與 firmware/ 的實作略有差異。
+  數字與步驟編號對應設計文件，但細節（例如 I²C 失敗的時間）可能與 firmware/ 的實作略有差異。
   要驗證韌體本身請用 Wokwi（firmware/wokwi.toml）或實車的 bench 測試。
 
   座標：房間 3000 × 2000 mm，原點在左下角，y 往上；車子角度 th 以弧度表示，0 = 朝右、逆時針為正。
@@ -18,7 +19,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>TOF 雷達自走車模擬器</title>
-<meta name="claude:search" content="俯視的 2D 自走車避障模擬器。兩輪小車用伺服帶動的 TOF 雷達掃描 9 個角度，依左、前、右三扇區距離自動避障，也能切換手動遙控與協助避障。可調整車速、伺服穩定時間與各距離門檻，即時看到避障步驟、安全過濾、資料延遲與碰撞次數。類似機器人模擬器、雷達避障演示或嵌入式系統的行為驗證工具。">
+<meta name="claude:search" content="俯視的 2D 自走車避障模擬器。兩輪小車前後各一顆固定朝向的 TOF 距離感測器，前方受阻時原地轉一小段再看，直到前方暢通，也能切換手動遙控與協助避障。可調整車速、轉向時間與各距離門檻，即時看到避障步驟、安全過濾、資料延遲與碰撞次數。類似機器人模擬器、避障演示或嵌入式系統的行為驗證工具。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Noto+Sans+TC:wght@400;600;700&display=swap" rel="stylesheet">
@@ -26,7 +27,7 @@
 <style>
 /* VOICE work: an engineering test bench, exact and calm
    IDEA a lab test-bench screen: plan view of the test floor beside the controller's readouts
-   PICTURE the live top-down floor with the car, the servo radar fan and the three sector wedges
+   PICTURE the live top-down floor with the car and its fixed front and rear sensor beams
    COLOUR white ground, ink #14161a, deep teal #0b5d63 for the car and clear beams, red #d1361f for blocked and collisions
    TYPE Inter + Noto Sans TC, tabular figures in readouts
    LAYOUT laptop: floor two-thirds left, readout column right, parameters band below; phone: title, floor, controls, readouts */
@@ -99,7 +100,7 @@ ul.notes li{margin:4px 0}
 <!-- 標題與說明 -->
 <header class="band"><div class="wrap">
 <h1>TOF 雷達自走車模擬器</h1>
-<p class="lede">依《系統架構設計》的 G1 掃描、G33 避障、A34 安全過濾、G4 換向保護與第 0 章參數運作。俯視房間 3 × 2 m，淺格 100 mm、深格 500 mm。</p>
+<p class="lede">依《系統架構設計》的 G1／G6 量測、G33 避障、A34 安全過濾、G4 換向保護與第 0 章參數運作。前後感測器都固定朝向，前方受阻時原地轉一小段再看。俯視房間 3 × 2 m，淺格 100 mm、深格 500 mm。</p>
 </div></header>
 
 <!-- 左：模擬畫面與控制列；右：狀態面板 -->
@@ -124,20 +125,19 @@ ul.notes li{margin:4px 0}
   </div>
 </section>
 
-<!-- 狀態面板：模式、選項、故障注入、G33 步驟、各方向距離條與統計數字 -->
+<!-- 狀態面板：模式、選項、故障注入、G33 步驟、前後距離條與統計數字 -->
 <aside class="panel" aria-live="polite">
   <div class="seg"><button id="mAuto" class="on">自動模式</button><button id="mMan">手動模式</button></div>
   <label class="chk"><input type="checkbox" id="assist" checked>協助避障（手動按住前進時）</label>
-  <label class="chk"><input type="checkbox" id="fix" checked>使用修正後的設計（X336、X337、轉向間隙）</label>
   <label class="chk"><input type="checkbox" id="badF">注入故障：前方感測器</label>
   <label class="chk"><input type="checkbox" id="badR">注入故障：後方感測器</label>
   <div class="step" id="step">X330 評估</div>
   <div class="sub" id="cmd"></div>
   <div class="rows" id="rows"></div>
   <div class="figs">
-    <div>掃描一趟（實測）<b id="fPeriod">–</b></div>
+    <div>前方更新週期<b id="fPeriod">–</b></div>
     <div>前方資料年齡<b id="fAge">–</b></div>
-    <div>伺服角度誤差<b id="fErr">–</b></div>
+    <div>連續轉向<b id="fErr">–</b></div>
     <div>車速<b id="fV">–</b></div>
     <div>碰撞<b id="fColl">0</b></div>
     <div>受困次數<b id="fTrap">0</b></div>
@@ -160,11 +160,11 @@ ul.notes li{margin:4px 0}
     <ol class="log" id="log"></ol>
     <h2 style="margin-top:22px">模型假設</h2>
     <ul class="notes">
-      <li>車體約 200 × 140 mm、輪距 130 mm（估計值）；前方 TOF 在車頭中央的伺服上，後方 TOF 在車尾中央。</li>
-      <li>VL53L0X 視角 25°，以 5 條射線取最近值；量程 1200 mm，超量程以 1200 代入；讀值加 ±10 mm 雜訊。</li>
-      <li>SG90 轉速 0.1 s／60°；量測在 settle_ms 到時的實際角度進行，settle 太短就會量到錯的方向。</li>
+      <li>車體約 200 × 140 mm、輪距 130 mm（估計值）；前方 TOF 固定在車頭中央朝前，後方 TOF 固定在車尾中央朝後。</li>
+      <li>VL53L0X 視角 25°，以 5 條射線取最近值；量程 1200 mm，超量程以 1200 代入；讀值加 ±10 mm 雜訊。一筆量測 22 ms，取最近 3 筆有效值的中位數。</li>
+      <li>前方受阻時原地轉 TURN_MS、停車等轉完後才量的新讀值，方向鎖定到重新前進為止，下一次受阻換另一邊；轉滿 MAX_TURNS 次仍不通就後退，退不了就判定受困。</li>
       <li>加速 0.8 m/s²、煞車 0.5 m/s²（0.2 m/s 約 40 mm 停下）；換向前先停 100 ms。</li>
-      <li>「修正後的設計」：轉向後停車等前扇區新資料（X336）、後退後迴轉並鎖定方向（X337）、原地轉向依車體掃掠半徑檢查前、左右、後的間隙。取消勾選即回到原設計與原參數，可直接比較。</li>
+      <li>車身兩側沒有感測器，原地轉向只檢查前後是否太近。</li>
       <li>沒有模擬：輪子打滑、左右馬達差異、黑色或鏡面表面、WiFi 延遲。實車仍要實測。</li>
     </ul>
   </div>
@@ -179,27 +179,23 @@ ul.notes li{margin:4px 0}
 const $=id=>document.getElementById(id);
 // ---------- 常數 ----------
 // WW、WH：房間寬高（mm）；HL、HW：車體半長、半寬（mm）；TRACK：輪距（mm）
-// SERVO：伺服轉速（度／ms，0.6 = 0.1 s 轉 60°）；ACC、DEC：加速度、減速度（m/s 每 ms）
-// RMAX：量程上限（mm）；BUDGET：一次量測時間（ms）；TIMEOUT：量測逾時（ms）
+// ACC、DEC：加速度、減速度（m/s 每 ms）；RMAX：量程上限（mm）
+// MEAS：一筆有效量測的時間（量測時間預算 20 ms＋I²C 讀寫約 2 ms）；TIMEOUT：量測逾時（ms）
+// RETRY：前方量到無效值後等多久再量（FRONT_RETRY_MS）；RRETRY：車尾失效期間每隔多久重試（REAR_RETRY_MS）
 // 速度單位：m/s 剛好等於 mm/ms，所以位置（mm）可以直接用 速度 × dt（ms）累加
-const WW=3000,WH=2000,HL=100,HW=70,TRACK=130,SERVO=0.6,ACC=0.0008,DEC=0.0005,RMAX=1200,BUDGET=20,TIMEOUT=60;
-// 9 個掃描角度（度），負值 = 左
-const ANG=[-80,-60,-40,-20,0,20,40,60,80];
-// DEF：修正後設計的預設參數（對應 config.h）；DEF_OLD：原設計的參數，用來比較修正前後的差異
-const DEF={vmax:0.2,settle:50,STOP:60,SIDE:110,SAFE:300,BLOCK:350,RSTOP:50,RSAFE:200,RBLOCK:250,esc:500};
-const DEF_OLD={...DEF,STOP:150,SIDE:0,RSTOP:100};
-// OPT.wait：X336 等新掃描的條件；'C' = scan 編號變了且前扇區是轉完後才量的（與韌體相同），'A' = 只看 scan 編號
-const OPT={wait:'C'};
+const WW=3000,WH=2000,HL=100,HW=70,TRACK=130,ACC=0.0008,DEC=0.0005,RMAX=1200,MEAS=22,TIMEOUT=60,RETRY=100,RRETRY=100;
+// DEF：預設參數（對應 config.h）
+const DEF={vmax:0.2,STOP:60,SAFE:300,BLOCK:350,RSTOP:50,RSAFE:200,RBLOCK:250,turn:300,maxt:8,back:400};
 // P：目前使用的參數（下方滑桿會修改）
 const P={...DEF};
 // SL：參數滑桿的定義 [參數名稱, 標籤, 最小, 最大, 間隔, 單位]
-const SL=[['vmax','車速上限 V_MAX',0.1,0.4,0.05,'m/s'],['settle','伺服穩定 settle_ms',20,100,5,'ms'],['STOP','STOP_DIST',30,300,10,'mm'],['SIDE','SIDE_STOP_DIST（0 = 不檢查）',0,200,10,'mm'],['SAFE','SAFE_DIST',150,600,10,'mm'],['BLOCK','BLOCK_DIST',200,700,10,'mm'],['RSTOP','REAR_STOP_DIST',30,200,10,'mm'],['RSAFE','REAR_SAFE_DIST',100,400,10,'mm'],['RBLOCK','REAR_BLOCK_DIST',150,500,10,'mm'],['esc','後退後轉向 ESCAPE_TURN_MS',200,900,50,'ms']];
+const SL=[['vmax','車速上限 V_MAX',0.1,0.4,0.05,'m/s'],['STOP','STOP_DIST',30,300,10,'mm'],['SAFE','SAFE_DIST',100,600,10,'mm'],['BLOCK','BLOCK_DIST',150,700,10,'mm'],['RSTOP','REAR_STOP_DIST',30,200,10,'mm'],['RSAFE','REAR_SAFE_DIST',100,400,10,'mm'],['RBLOCK','REAR_BLOCK_DIST',150,500,10,'mm'],['turn','每次轉向 TURN_MS',100,600,50,'ms'],['maxt','轉滿一圈 MAX_TURNS',2,16,1,'次'],['back','後退 BACK_MS',200,800,50,'ms']];
 // 顯示用的中文對照表：指令、危險等級、G33 步驟名稱
 const LBL={STOP:'停止',FWD:'前進',BACK:'後退',LEFT:'左轉',RIGHT:'右轉'};
 const LV={safe:'安全',warn:'警告',stop:'停止',bad:'失效'};
-const NAMES={330:'評估',331:'建議前進',332:'建議左轉 300 ms',333:'建議右轉 300 ms',334:'停車後後退 400 ms',335:'受困：停車等待',336:'停車等新掃描',337:'後退後轉向較空側'};
-// SUG：G33 各步驟給的建議指令；DIR：指令 → [左輪, 右輪] 方向（1 前進、-1 後退）
-const SUG={331:'FWD',332:'LEFT',333:'RIGHT',334:'BACK',335:'STOP'};
+const NAMES={330:'評估',331:'建議前進',332:'原地轉向',333:'停車後後退',334:'受困：停車等待',335:'停車等新讀值'};
+// SUG：G33 各步驟給的建議指令（X332 的方向另外由鎖定決定）；DIR：指令 → [左輪, 右輪] 方向（1 前進、-1 後退）
+const SUG={331:'FWD',333:'BACK',334:'STOP',335:'STOP'};
 const DIR={STOP:[0,0],FWD:[1,1],BACK:[-1,-1],LEFT:[-1,1],RIGHT:[1,-1]};
 // 障礙物：R = 矩形（左下角 x, y 與寬高），C = 圓形（圓心與半徑）；WALLS = 房間四面牆
 const R=(x,y,w,h)=>({t:'r',x,y,w,h}),C=(x,y,r)=>({t:'c',x,y,r});
@@ -218,18 +214,20 @@ let S,scene='room',speed=1,running=true;
 
 
 // ---------- 初始化 ----------
+// 一顆固定朝向感測器的狀態：busy 量測中、t0 開始時間、m 這次的讀值（-1 = 無效）、next 下一次可以開始的時間、
+//   buf 最近 3 筆有效值 {d, t}、bad 連續無效次數、valid、d 中位數、fresh 中位數用到的最早量測時間、n 有效筆數、period 更新週期
+const sensor=()=>({busy:false,t0:0,m:RMAX,next:0,buf:[],bad:0,valid:true,d:RMAX,fresh:0,n:0,pub:0,period:0});
 // 依場景重新建立狀態 S。keepObs = true 時保留使用者自己放的障礙物
-// S 的主要欄位：x, y, th 車子位置與角度；vl, vr 左右輪速度；sv G1 伺服掃描；radar 前方 RadarData；
-//   rear 後方 RearData；g33 避障規劃；g4 馬達；cmd 最後送出的指令；stats 統計；log 事件紀錄
+// S 的主要欄位：x, y, th 車子位置與角度；vl, vr 左右輪速度；front、rear 兩顆感測器（RangeData）；
+//   g33 避障規劃；g4 馬達；cmd 最後送出的指令；stats 統計；log 事件紀錄
 function reset(keepObs){
   const sc=SC[scene],obs=keepObs&&S?S.obs:sc.obs.map(o=>({...o}));
   S={t:0,x:sc.car[0],y:sc.car[1],th:sc.car[2],vl:0,vr:0,obs,all:WALLS.concat(obs),mode:S?S.mode:'AUTO',assist:$('assist').checked,man:'STOP',
-    sv:{ang:-80,target:-80,order:[0,1,2,3,4,5,6,7,8],i:0,st:'X10',t0:0,pts:[],err:0},
-    radar:{n:0,valid:true,min:{L:RMAX,F:RMAX,R:RMAX},fT:0,pub:0,period:0,pts:[],err:0},
-    rear:{t0:0,m:RMAX,buf:[],bad:0,valid:true,d:RMAX},
-    g33:{step:330,t0:0,sug:'STOP',last:0},g4:{cmd:'STOP',hold:0,tl:0,tr:0},
-    cmd:'STOP',cand:'STOP',fl:'safe',rl:'safe',vetoed:false,trapped:false,fault:false,coll:false,lastColl:-1e9,nextTick:20,
+    front:sensor(),rear:sensor(),
+    g33:{step:330,t0:0,sug:'STOP',last:0,dir:null,lastDir:'RIGHT',turns:0},g4:{cmd:'STOP',hold:0,tl:0,tr:0},
+    cmd:'STOP',cand:'STOP',fl:'stop',rl:'bad',vetoed:false,trapped:false,fault:false,coll:false,lastColl:-1e9,nextTick:20,
     stats:{coll:0,trap:0,veto:0,dist:0},trail:[],trailT:0,log:[]};
+  S.rear.valid=false;   // 車尾第一筆有效值出現前不允許後退（與韌體相同）
   log('開始：'+sc.n.replace('場景：',''));
 }
 // 新增一筆事件紀錄（最新的在最上面，最多 9 筆）
@@ -253,7 +251,7 @@ function tof(ox,oy,a){let m=Infinity;for(let k=-2;k<=2;k++)m=Math.min(m,cast(ox,
 // 一次量測：故障時回傳 -1（無效），超過量程回傳 RMAX，否則加上 ±10 mm 雜訊
 function measure(ox,oy,a,bad){if(bad)return -1;const d=tof(ox,oy,a);if(d>RMAX)return RMAX;return Math.max(0,Math.round(d+(Math.random()-.5)*20))}
 // 前方感測器（車頭）與後方感測器（車尾）在房間中的位置
-function front(){return [S.x+(HL-10)*Math.cos(S.th),S.y+(HL-10)*Math.sin(S.th)]}
+function front(){return [S.x+(HL-5)*Math.cos(S.th),S.y+(HL-5)*Math.sin(S.th)]}
 function rearPos(){return [S.x-HL*Math.cos(S.th),S.y-HL*Math.sin(S.th)]}
 // 車子放在 (x, y, th) 時會不會和任何障礙物重疊（碰撞偵測）
 function hitsAt(x,y,th){const c=Math.cos(th),s=Math.sin(th);
@@ -265,54 +263,47 @@ function hitsAt(x,y,th){const c=Math.cos(th),s=Math.sin(th);
 
 
 // ---------- 控制邏輯（對應各張 Grafcet） ----------
-// G1：X10 等伺服穩定 → 量測（以 settle 到時伺服「實際」的角度量，轉太慢就會量錯方向）
-//     → 等量測時間（無效時等到逾時）→ 存進表格 → 下一點；9 點量完發布並反轉順序
-function g1(now){const g=S.sv;
-  if(g.st==='X10'){if(now-g.t0>=P.settle){const [sx,sy]=front();g.m=measure(sx,sy,S.th-g.ang*Math.PI/180,$('badF').checked);g.mAng=g.ang;g.st='X12';g.t0=now}}
-  else if(now-g.t0>=(g.m<0?TIMEOUT:BUDGET)){const idx=g.order[g.i];g.pts[idx]={d:g.m,t:g.t0};g.err=Math.max(g.err,Math.abs(g.mAng-ANG[idx]));g.i++;
-    if(g.i>=9){publish(now);g.order.reverse();g.i=0}
-    g.st='X10';g.t0=now;g.target=ANG[g.order[g.i]]}}
-// G1 X15：整理 9 點 → 三個扇區的最近距離、valid；無效點 ≥ 3 時進入安全停止（G0 X7）
-function publish(now){const g=S.sv,r=S.radar,sec={L:[0,1,2],F:[3,4,5],R:[6,7,8]};
-  r.valid=g.pts.filter(p=>p.d<0).length<3;
-  for(const k in sec){const v=sec[k].map(i=>g.pts[i]).filter(p=>p.d>=0);r.min[k]=v.length?Math.min(...v.map(p=>p.d)):RMAX}
-  r.fT=Math.min(...sec.F.map(i=>g.pts[i].t));if(r.n)r.period=now-r.pub;r.pub=now;r.pts=g.pts.map(p=>p.d);r.err=g.err;g.err=0;r.n++;
-  if(!r.valid&&!S.fault){S.fault=true;log('前方一趟無效點 ≥ 3：G0 進入安全停止 X7，按「重設」解除')}}
-// G6：車尾每次量測完成後，連續 3 次無效判定失效；有效值取最近 3 筆的中位數
-function g6(now){const r=S.rear,bad=$('badR').checked;if(now-r.t0<(r.m<0?TIMEOUT:BUDGET+2))return;
-  if(r.m<0){r.bad++;if(r.bad>=3&&r.valid){r.valid=false;log('後方連續 3 次無效：RearData 失效，只禁止後退')}}
-  else{r.bad=0;if(!r.valid){r.valid=true;log('後方感測器恢復')}r.buf.push(r.m);if(r.buf.length>3)r.buf.shift();const s=[...r.buf].sort((a,b)=>a-b);r.d=s[Math.floor((s.length-1)/2)]}
-  r.t0=now;const [sx,sy]=rearPos();r.m=measure(sx,sy,S.th+Math.PI,bad)}
-// A331：前方受阻 fB、可原地轉向 spin、需要後退 need、後方可退 rc
-function states(){const m=S.radar.min,r=S.rear,fB=m.F<P.BLOCK,lB=m.L<P.BLOCK,rB=m.R<P.BLOCK,near=r.valid&&r.d<P.RSTOP;
-  const sideNear=P.SIDE>0&&(m.L<P.SIDE||m.R<P.SIDE),spin=m.F>=P.STOP&&!near&&!sideNear;
-  return {fB,spin,need:(fB&&lB&&rB)||!spin,rc:r.valid&&r.d>=P.RBLOCK}}
-// 迴轉方向：第一次取左右較空的一側並鎖定，前進後才解除（g.esc = null）
-function escDir(){const g=S.g33,m=S.radar.min;return g.esc||(g.esc=m.L>=m.R?'LEFT':'RIGHT')}
-// X336 的轉移條件：有沒有「轉完之後才量的」新掃描
-function fresh(){const g=S.g33,r=S.radar;return OPT.wait==='A'?r.n>g.scan:r.n>g.scan&&r.fT>=g.t0}
-// G33：避障規劃。fix（修正後的設計）關閉時，轉向後直接回 X330、後退後不迴轉，用來比較原設計的問題
-// 最後一個 else 是 X330 的評估：依 A332 的六個分支選出下一步
-function g33(now){const g=S.g33,el=now-g.t0,fx=$('fix').checked;if(!S.radar.n)return;
-  const go=(n,sug)=>{g.step=n;g.t0=now;g.sug=sug;g.scan=S.radar.n};
+// G1／G6：啟動量測 → 等完成（有效 22 ms、無效到逾時 60 ms）→ A13／A63 平滑並發布 → 下一筆
+// 平滑：最近 3 筆有效值的中位數（2 筆時取較大的，與韌體相同）；連續 3 次無效 → valid = false
+// isFront：前方量到無效值後等 RETRY 再量；車尾只在失效期間每 RRETRY 重試
+function sense(s,now,pos,ang,bad,isFront){
+  if(s.busy){
+    if(now-s.t0<(s.m<0?TIMEOUT:MEAS))return;
+    s.busy=false;
+    if(s.m<0){s.bad++;if(s.bad>=3&&s.valid){s.valid=false;s.buf=[];log(isFront?'前方連續 3 次無效：G0 進入安全停止 X7，按「重設」解除':'後方連續 3 次無效：只禁止後退')}}
+    else{s.bad=0;if(!s.valid&&!isFront&&s.n)log('後方感測器恢復');s.valid=true;s.buf.push({d:s.m,t:s.t0});if(s.buf.length>3)s.buf.shift();
+      const v=s.buf.map(b=>b.d).sort((a,b)=>a-b);s.d=v[Math.floor(v.length/2)];s.fresh=Math.min(...s.buf.map(b=>b.t));
+      if(s.n)s.period=now-s.pub;s.pub=now;s.n++}
+    s.next=now+(s.m<0&&(isFront||!s.valid)?(isFront?RETRY:RRETRY):0)}
+  if(!s.busy&&now>=s.next){s.busy=true;s.t0=now;const [x,y]=pos();s.m=measure(x,y,ang(),bad)}}
+// A341：危險等級（前方還沒有資料視為停止）
+function lvlF(){const f=S.front;return !f.n?'stop':f.d<P.STOP?'stop':f.d<P.SAFE?'warn':'safe'}
+function lvlR(){const r=S.rear;return !r.valid?'bad':r.d<P.RSTOP?'stop':r.d<P.RSAFE?'warn':'safe'}
+// A331：前方受阻 fB、可原地轉向 spin（前後都不是停止）、轉滿一圈 circled、後方可退 rc
+function states(){const r=S.rear;
+  return {fB:S.front.d<P.BLOCK,spin:lvlF()!=='stop'&&lvlR()!=='stop',circled:S.g33.turns>=P.maxt,rc:r.valid&&r.d>=P.RBLOCK}}
+// G33：避障規劃。最後一個 else 是 X330 的評估：依 A332 的四個分支選出下一步
+// 轉向方向：第一次受阻時鎖定，重新前進才解除；下一次受阻改往另一邊（看不到左右，輪流試兩邊）
+function g33(now){const g=S.g33,el=now-g.t0;if(!S.front.n)return;
+  const go=(n,sug)=>{g.step=n;g.t0=now;g.sug=sug};
   if(g.step===331)g.step=330;
-  else if(g.step===332||g.step===333){if(el>=300){if(fx)go(336,'STOP');else g.step=330}}
-  else if(g.step===334){if(el>=400||!states().rc){if(fx)go(337,escDir());else g.step=330}}
-  else if(g.step===337){if(el>=P.esc)go(336,'STOP')}
-  else if(g.step===336){if(fresh())g.step=330}
-  else if(g.step===335){if(el>=500)g.step=330}
-  else{const st=states(),m=S.radar.min;const n=!st.fB?331:!st.need?(m.L>=m.R?332:333):st.rc?334:(fx&&st.spin)?337:335;
-    if(n===335&&g.last!==335){S.stats.trap++;log('受困 X335：需後退但後方受阻，通知手機')}
-    if(n===331)g.esc=null;g.last=n;g.step=n;g.t0=now;g.sug=n===337?escDir():SUG[n];S.trapped=n===335}}
+  else if(g.step===332){if(el>=P.turn)go(335,'STOP')}
+  else if(g.step===333){if(el>=P.back||!states().rc)go(335,'STOP')}
+  else if(g.step===335){if(S.front.fresh>=g.t0)g.step=330}
+  else if(g.step===334){if(el>=500)g.step=330}
+  else{const st=states();const n=!st.fB?331:(st.spin&&!st.circled)?332:st.rc?333:334;
+    if(n===334&&g.last!==334){S.stats.trap++;log('受困 X334：轉不了也退不了，通知手機')}
+    if(n===331){g.dir=null;g.turns=0}
+    if(n===332){if(!g.dir){g.dir=g.lastDir==='LEFT'?'RIGHT':'LEFT';g.lastDir=g.dir}g.turns++}
+    if(n===333)g.turns=0;
+    g.last=n;g.step=n;g.t0=now;g.sug=n===332?g.dir:SUG[n];S.trapped=n===334}}
 // G3：每 20 ms 決定一次指令（自動採用建議、手動經協助避障），再經 A34 安全過濾
 function g3(){let cand;
-  if(!S.radar.n)cand='STOP';
+  if(!S.front.n)cand='STOP';
   else if(S.mode==='AUTO')cand=S.g33.sug;
   else{cand=S.man;if(S.assist&&cand==='FWD'){const s=S.g33.sug;cand=(s==='FWD'||s==='LEFT'||s==='RIGHT')?s:'STOP'}}
-  const f=S.radar.min.F,r=S.rear;
-  const fl=f<P.STOP?'stop':f<P.SAFE?'warn':'safe',rl=!r.valid?'bad':r.d<P.RSTOP?'stop':r.d<P.RSAFE?'warn':'safe';
-  const m=S.radar.min,side=!P.SIDE||(m.L>=P.SIDE&&m.R>=P.SIDE);
-  const ok=cand==='STOP'||(cand==='FWD'&&fl==='safe')||(cand==='BACK'&&rl==='safe')||((cand==='LEFT'||cand==='RIGHT')&&fl!=='stop'&&rl!=='stop'&&side);
+  const fl=lvlF(),rl=lvlR();
+  const ok=cand==='STOP'||(cand==='FWD'&&fl==='safe')||(cand==='BACK'&&rl==='safe')||((cand==='LEFT'||cand==='RIGHT')&&fl!=='stop'&&rl!=='stop');
   if(!ok&&!S.vetoed){S.stats.veto++;log(`A34 擋下${LBL[cand]}（前方${LV[fl]}、後方${LV[rl]}）`)}
   S.vetoed=!ok;S.cand=cand;S.fl=fl;S.rl=rl;S.cmd=ok?cand:'STOP'}
 // G4：指令換成和目前輪子轉向相反的方向時，先停 100 ms（換向保護），之後設定左右輪目標速度
@@ -327,9 +318,11 @@ function move(dt){S.vl=ramp(S.vl,S.g4.tl,dt);S.vr=ramp(S.vr,S.g4.tr,dt);
   const th=S.th+w*dt,x=S.x+v*Math.cos(S.th)*dt,y=S.y+v*Math.sin(S.th)*dt;
   if(hitsAt(x,y,th)){if(!S.coll&&S.t-S.lastColl>1000){S.stats.coll++;log(`碰撞（${LBL[S.g4.cmd]}中）`)}S.coll=true;S.lastColl=S.t;S.vl=S.vr=0}
   else{S.coll=false;S.x=x;S.y=y;S.th=th;S.stats.dist+=Math.abs(v)*dt}}
-// 模擬推進 dt ms：轉伺服 → G1、G6 → G33、G3（安全停止時強制停車）→ G4 → 移動 → 記錄軌跡
-function step(dt){S.t+=dt;const now=S.t,g=S.sv,d=g.target-g.ang,mv=SERVO*dt;g.ang+=Math.abs(d)<=mv?d:Math.sign(d)*mv;
-  g1(now);g6(now);
+// 模擬推進 dt ms：G1、G6 → G33、G3（安全停止時強制停車）→ G4 → 移動 → 記錄軌跡
+function step(dt){S.t+=dt;const now=S.t;
+  sense(S.front,now,front,()=>S.th,$('badF').checked,true);
+  sense(S.rear,now,rearPos,()=>S.th+Math.PI,$('badR').checked,false);
+  if(!S.front.valid)S.fault=true;
   if(S.fault){S.cmd='STOP';S.g4.cmd!=='STOP'&&(S.g4.cmd='STOP')}else{g33(now);if(now>=S.nextTick){S.nextTick+=20;g3()}}
   g4(dt);move(dt);
   if(now-S.trailT>=60){S.trailT=now;S.trail.push([S.x,S.y]);if(S.trail.length>1500)S.trail.shift()}}
@@ -340,7 +333,7 @@ function step(dt){S.t+=dt;const now=S.t,g=S.sv,d=g.target-g.ang,mv=SERVO*dt;g.an
 const cv=$('cv'),ctx=cv.getContext('2d');let col={},view={k:1,ox:0,oy:0};
 // 從隱藏色票讀出目前主題的實際顏色
 function colors(){const c=[...$('sw').children].map(e=>getComputedStyle(e).color);col={teal:c[0],red:c[1],ink:c[2],obs:c[3],grid:c[4],mute:c[5],floor:c[6]}}
-// 畫出房間：格線、障礙物、軌跡、三個扇區的扇形（紅 = 受阻）、9 個掃描點、目前光束、後方距離、車體
+// 畫出房間：格線、障礙物、軌跡、前後感測範圍（紅 = 受阻）、車體
 // X()、Y()：房間座標（mm）→ 畫面座標（px），Y 軸上下翻轉
 function draw(){const W=cv.clientWidth,H=cv.clientHeight,dpr=window.devicePixelRatio||1;
   if(cv.width!==Math.round(W*dpr)||cv.height!==Math.round(H*dpr)){cv.width=Math.round(W*dpr);cv.height=Math.round(H*dpr)}
@@ -352,21 +345,20 @@ function draw(){const W=cv.clientWidth,H=cv.clientHeight,dpr=window.devicePixelR
   ctx.globalAlpha=1;ctx.fillStyle=col.obs;
   for(const o of S.all){if(o.t==='r')ctx.fillRect(X(o.x),Y(o.y+o.h),o.w*k,o.h*k);else{ctx.beginPath();ctx.arc(X(o.x),Y(o.y),o.r*k,0,7);ctx.fill()}}
   ctx.strokeStyle=col.teal;ctx.globalAlpha=.35;ctx.lineWidth=2;ctx.beginPath();S.trail.forEach(([x,y],i)=>i?ctx.lineTo(X(x),Y(y)):ctx.moveTo(X(x),Y(y)));ctx.stroke();ctx.globalAlpha=1;
-  const [fx,fy]=front(),r=S.radar;
-  if(r.n){const sec=[['L',-90,-30],['F',-30,30],['R',30,90]],lim={L:P.BLOCK,F:P.BLOCK,R:P.BLOCK};
-    for(const [s,a0,a1] of sec){const d=r.min[s];ctx.fillStyle=d<lim[s]?col.red:col.teal;ctx.globalAlpha=.16;ctx.beginPath();ctx.moveTo(X(fx),Y(fy));
-      ctx.arc(X(fx),Y(fy),d*k,-(S.th-a0*Math.PI/180),-(S.th-a1*Math.PI/180));ctx.closePath();ctx.fill()}
-    ctx.globalAlpha=1;r.pts.forEach((d,i)=>{if(d<0)return;const a=S.th-ANG[i]*Math.PI/180;ctx.fillStyle=d<P.BLOCK?col.red:col.teal;ctx.beginPath();ctx.arc(X(fx+d*Math.cos(a)),Y(fy+d*Math.sin(a)),3.5,0,7);ctx.fill()})}
-  const la=S.th-S.sv.ang*Math.PI/180,ld=Math.min(tof(fx,fy,la),RMAX);
-  ctx.strokeStyle=col.teal;ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(X(fx),Y(fy));ctx.lineTo(X(fx+ld*Math.cos(la)),Y(fy+ld*Math.sin(la)));ctx.stroke();
-  const [rx,ry]=rearPos(),rd=S.rear.valid?S.rear.d:0;
-  if(rd){ctx.strokeStyle=rd<P.RBLOCK?col.red:col.mute;ctx.setLineDash([4,4]);ctx.beginPath();ctx.moveTo(X(rx),Y(ry));ctx.lineTo(X(rx-rd*Math.cos(S.th)),Y(ry-rd*Math.sin(S.th)));ctx.stroke();ctx.setLineDash([])}
+  // 一道感測範圍：從感測器位置往 ang 方向、視角 25° 的扇形，長度 = 平滑後的距離；< BLOCK（或 < REAR_BLOCK）畫紅色
+  const beam=(sx,sy,ang,d,lim,dead)=>{const len=dead?RMAX:Math.min(d,RMAX),h=12.5*Math.PI/180;
+    ctx.fillStyle=dead?col.mute:d<lim?col.red:col.teal;ctx.globalAlpha=.16;ctx.beginPath();ctx.moveTo(X(sx),Y(sy));
+    ctx.arc(X(sx),Y(sy),len*k,-(ang+h),-(ang-h));ctx.closePath();ctx.fill();ctx.globalAlpha=1;
+    if(!dead){ctx.strokeStyle=d<lim?col.red:col.teal;ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(X(sx),Y(sy));ctx.lineTo(X(sx+len*Math.cos(ang)),Y(sy+len*Math.sin(ang)));ctx.stroke()}};
+  const [fx,fy]=front(),[rx,ry]=rearPos();
+  if(S.front.n)beam(fx,fy,S.th,S.front.d,P.BLOCK,!S.front.valid);
+  beam(rx,ry,S.th+Math.PI,S.rear.d,P.RBLOCK,!S.rear.valid);
   ctx.save();ctx.translate(X(S.x),Y(S.y));ctx.rotate(-S.th);ctx.scale(k,k);
   ctx.fillStyle='rgba(0,0,0,.18)';ctx.fillRect(-HL+6,-HW+8,HL*2,HW*2);
   ctx.fillStyle=col.ink;ctx.fillRect(-10,-HW,70,16);ctx.fillRect(-10,HW-16,70,16);
   ctx.fillStyle=S.coll?col.red:col.teal;ctx.fillRect(-HL,-HW+16,HL*2,(HW-16)*2);
   ctx.fillStyle=col.floor;ctx.beginPath();ctx.arc(-HL+22,0,10,0,7);ctx.fill();
-  ctx.fillStyle=col.ink;ctx.beginPath();ctx.arc(HL-10,0,13,0,7);ctx.fill();ctx.fillRect(-HL-4,-10,10,20);
+  ctx.fillStyle=col.ink;ctx.fillRect(HL-8,-10,10,20);ctx.fillRect(-HL-4,-10,10,20);
   ctx.strokeStyle=col.floor;ctx.lineWidth=6;ctx.beginPath();ctx.moveTo(20,-24);ctx.lineTo(52,0);ctx.lineTo(20,24);ctx.stroke();
   if(S.trapped||S.fault){ctx.strokeStyle=col.red;ctx.lineWidth=8;ctx.strokeRect(-HL-14,-HW-14,HL*2+28,HW*2+28)}
   ctx.restore();
@@ -379,14 +371,14 @@ function draw(){const W=cv.clientWidth,H=cv.clientHeight,dpr=window.devicePixelR
 function bar(label,d,max,marks,bad,dead){const w=Math.max(0,Math.min(100,d/max*100));
   return `<div class="row"><span>${label}</span><div class="track"><div class="fill${dead?' dead':bad?' bad':''}" style="width:${dead?100:w}%"></div>${marks.map(m=>`<i class="mark" style="left:${m/max*100}%"></i>`).join('')}</div><span class="val">${dead?'失效':d+' mm'}</span></div>`}
 // 更新右側面板：G33 步驟、目前指令、距離條、統計數字、事件紀錄
-function panel(){const r=S.radar,m=r.min,g=S.g33;
-  const st=S.fault?'X7 安全停止':!r.n?'等待第一趟掃描':`X${g.step===330?g.last||330:g.step} ${NAMES[g.step===330?g.last||330:g.step]}`;
+function panel(){const f=S.front,g=S.g33,cur=g.step===330?g.last||330:g.step;
+  const st=S.fault?'X7 安全停止':!f.n?'等待第一筆前方讀值':`X${cur} ${NAMES[cur]}`+(cur===332?`（往${LBL[g.dir]||''}）`:'');
   $('step').textContent=st;$('step').className='step'+(S.fault||S.trapped?' bad':'');
   $('cmd').textContent=`MotionCmd：${LBL[S.cmd]}`+(S.vetoed?`（候選「${LBL[S.cand]}」被 A34 擋下）`:'')+`　前方${LV[S.fl]}／後方${LV[S.rl]}`;
-  $('rows').innerHTML=bar('左',m.L,RMAX,[P.BLOCK],m.L<P.BLOCK)+bar('前',m.F,RMAX,[P.STOP,P.SAFE,P.BLOCK],m.F<P.BLOCK)+bar('右',m.R,RMAX,[P.BLOCK],m.R<P.BLOCK)+bar('後',S.rear.d,RMAX,[P.RSTOP,P.RSAFE,P.RBLOCK],S.rear.d<P.RBLOCK,!S.rear.valid);
-  $('fPeriod').textContent=r.period?r.period+' ms':'–';
-  const age=r.n?S.t-r.fT:0;$('fAge').textContent=r.n?age+' ms':'–';
-  $('fErr').textContent=r.n?r.err.toFixed(0)+'°':'–';$('fErr').className=r.err>3?'bad':'';
+  $('rows').innerHTML=bar('前',f.d,RMAX,[P.STOP,P.SAFE,P.BLOCK],f.d<P.BLOCK,!f.valid)+bar('後',S.rear.d,RMAX,[P.RSTOP,P.RSAFE,P.RBLOCK],S.rear.d<P.RBLOCK,!S.rear.valid);
+  $('fPeriod').textContent=f.period?f.period+' ms':'–';
+  $('fAge').textContent=f.n?(S.t-f.fresh)+' ms':'–';
+  $('fErr').textContent=`${g.turns} / ${P.maxt} 次`;$('fErr').className=g.turns>=P.maxt?'bad':'';
   $('fV').textContent=Math.abs((S.vl+S.vr)/2).toFixed(2)+' m/s';
   $('fColl').textContent=S.stats.coll;$('fColl').className=S.stats.coll?'bad':'';
   $('fTrap').textContent=S.stats.trap;$('fVeto').textContent=S.stats.veto;
@@ -395,10 +387,11 @@ function panel(){const r=S.radar,m=r.min,g=S.g33;
   $('run').textContent=running?'暫停':'繼續';
   $('mAuto').classList.toggle('on',S.mode==='AUTO');$('mMan').classList.toggle('on',S.mode==='MAN');$('pad').classList.toggle('off',S.mode!=='MAN')}
 // 依目前參數估算 SAFE_DIST 夠不夠：車速 × 前方資料最舊的時間 + 煞車距離，並檢查門檻的大小順序
-function hint(){const scan=9*(P.settle+BUDGET),tdata=Math.round(scan*1.5),need=Math.round(P.vmax*tdata+40);
+// 前方資料最舊：中位數要 2 筆新值才會反映變化（2 × 22 ms），加上正在量的那一筆（22 ms）與 G3 的 20 ms 週期
+function hint(){const tdata=3*MEAS+20,need=Math.round(P.vmax*tdata+40);
   const order=P.STOP<P.SAFE&&P.SAFE<=P.BLOCK&&P.RSTOP<P.RSAFE&&P.RSAFE<=P.RBLOCK,ok=P.SAFE>=need&&order;
   $('hint').className='hint'+(ok?'':' bad');
-  $('hint').textContent=`一趟掃描 9 ×（${P.settle} + ${BUDGET}）= ${scan} ms；前方資料最舊約 1.5 趟 ≈ ${tdata} ms。依 ${P.vmax.toFixed(2)} m/s 推算 SAFE_DIST 至少 ${P.vmax.toFixed(2)} × ${tdata} + 40 ≈ ${need} mm，目前 ${P.SAFE} mm`+(P.SAFE>=need?'，足夠。':'，不足。')+(order?'':' 門檻順序應為 STOP < SAFE ≤ BLOCK、REAR_STOP < REAR_SAFE ≤ REAR_BLOCK。')}
+  $('hint').textContent=`一筆量測 ${MEAS} ms、取 3 筆中位數；前方資料最舊約 3 × ${MEAS} + 20 = ${tdata} ms。依 ${P.vmax.toFixed(2)} m/s 推算 SAFE_DIST 至少 ${P.vmax.toFixed(2)} × ${tdata} + 40 ≈ ${need} mm，目前 ${P.SAFE} mm`+(P.SAFE>=need?'，足夠。':'，不足。')+(order?'':' 門檻順序應為 STOP < SAFE ≤ BLOCK、REAR_STOP < REAR_SAFE ≤ REAR_BLOCK。')}
 // 建立參數滑桿，拖動時更新 P 並重新估算提示
 function params(){$('params').innerHTML=SL.map(([k,l,a,b,s,u])=>`<div class="p"><label for="p-${k}">${l}<output id="o-${k}"></output></label><input type="range" id="p-${k}" min="${a}" max="${b}" step="${s}" value="${P[k]}"></div>`).join('');
   SL.forEach(([k,,,,,u])=>{const i=$('p-'+k),o=$('o-'+k),show=()=>{o.textContent=(k==='vmax'?(+P[k]).toFixed(2):P[k])+' '+u};show();
@@ -417,8 +410,7 @@ $('assist').addEventListener('change',e=>S.assist=e.target.checked);
 // 切換模式時先停車（與韌體 A31 相同）
 function setMode(m){if(S.mode===m)return;S.mode=m;S.man='STOP';S.cmd='STOP';log(m==='AUTO'?'切換到自動模式（先停車）':'切換到手動模式（先停車）');panel()}
 $('mAuto').addEventListener('click',()=>setMode('AUTO'));$('mMan').addEventListener('click',()=>setMode('MAN'));
-$('defaults').addEventListener('click',()=>{Object.assign(P,$('fix').checked?DEF:DEF_OLD);params()});
-$('fix').addEventListener('change',e=>{Object.assign(P,e.target.checked?DEF:DEF_OLD);params();log(e.target.checked?'改用修正後的設計與參數':'改用原設計與參數（STOP_DIST 150、REAR_STOP_DIST 100、不檢查左右）')});
+$('defaults').addEventListener('click',()=>{Object.assign(P,DEF);params()});
 // 方向鍵：按住才動，放開即停（與手機網頁相同）
 for(const b of $('pad').querySelectorAll('button')){
   const down=e=>{if(S.mode!=='MAN')return;e.preventDefault();b.setPointerCapture?.(e.pointerId);S.man=b.dataset.d;b.classList.add('held')};
@@ -446,7 +438,7 @@ let last=performance.now(),acc=0,lastPanel=0,lastCol=0;
 function frame(now){acc+=running?Math.min(now-last,100)*speed:0;last=now;while(acc>=2){step(2);acc-=2}
   if(now-lastCol>1000){colors();lastCol=now}draw();if(now-lastPanel>120){panel();lastPanel=now}requestAnimationFrame(frame)}
 // 給自動化測試用的介面：在主控台可呼叫 __sim.run(10000) 直接推進 10 秒
-window.__sim={reset:s=>{scene=s||scene;reset()},run:ms=>{for(let i=0;i<ms/2;i++)step(2);return S},S:()=>S,P,OPT,setMode};
+window.__sim={reset:s=>{scene=s||scene;reset()},run:ms=>{for(let i=0;i<ms/2;i++)step(2);return S},S:()=>S,P,setMode};
 reset();params();colors();requestAnimationFrame(frame);
 }
 </script>

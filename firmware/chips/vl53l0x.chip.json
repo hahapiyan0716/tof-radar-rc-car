@@ -3,9 +3,7 @@
   "author": "tof-radar-rc-car",
   "pins": ["VIN", "GND", "SCL", "SDA", "XSHUT", "SERVO"],
   "controls": [
-    { "id": "leftMm", "label": "左側距離 mm（伺服 -80～-30°）", "type": "range", "min": 0, "max": 2000, "step": 10 },
-    { "id": "frontMm", "label": "正前方距離 mm（-30～+30°，車尾只用這個）", "type": "range", "min": 0, "max": 2000, "step": 10 },
-    { "id": "rightMm", "label": "右側距離 mm（+30～+80°）", "type": "range", "min": 0, "max": 2000, "step": 10 },
+    { "id": "frontMm", "label": "量到的距離 mm（2000 = 量程內沒有目標）", "type": "range", "min": 0, "max": 2000, "step": 10 },
     { "id": "fail", "label": "故障注入：1 = 不回應 I2C", "type": "range", "min": 0, "max": 1, "step": 1 }
   ]
 }

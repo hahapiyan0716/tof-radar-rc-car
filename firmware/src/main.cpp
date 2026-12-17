@@ -23,7 +23,7 @@
 
 #include "decision.h"   // A3：G3、G33
 #include "motion.h"     // A4：G4
-#include "radar.h"      // A1：G1
+#include "front.h"      // A1：G1
 #include "rear.h"       // A6：G6
 #include "remote.h"     // A2：G2
 #include "report.h"     // A5：G5
@@ -42,7 +42,7 @@ static uint32_t boot_down_since;      // BOOT 鍵開始被按下的時間
 static bool boot_was_down;            // 上一輪 BOOT 鍵是否按著（偵測「剛按下」的邊緣）
 
 // 轉移條件 fault：前方感測失效（後方失效不算 fault，由 A34 降級為「只禁止後退」）
-static bool fault() { return !g_radar.valid; }
+static bool fault() { return !g_front.valid; }
 
 // 轉移條件 reset_req：BOOT 鍵長按 1 秒
 static bool reset_req(uint32_t now) {
@@ -83,10 +83,9 @@ static void action0(uint32_t now) {
     if (X0 && !init_ok && !init_fail) {
         Serial.println("[G0] X0 初始化");
         motion_begin();   // 先讓馬達停止，避免初始化期間暴衝
-        servo_begin();    // 伺服歸零
         remote_begin();   // WiFi AP、網頁、WebSocket（只做一次，從 X7 重置回來不會重複啟動）
         // 各張 Grafcet 回到初始步驟、清空資料
-        radar_reset();
+        front_reset();
         rear_reset();
         remote_reset();
         decision_reset();
@@ -101,10 +100,9 @@ static void action0(uint32_t now) {
             Serial.println("[G0] 初始化失敗，進入 X7 安全停止");
         }
     }
-    // X7：每一輪都確保馬達停止、伺服放鬆
+    // X7：每一輪都確保馬達停止
     if (X7) {
         motion_halt();
-        servo_release();
         // 進入時送一次，之後每秒重送給新連上的手機（手機可能是在安全停止後才連上的）
         if (now - last_fault_msg >= 1000 || last_fault_msg == 0) {
             last_fault_msg = now;
@@ -119,22 +117,21 @@ static void action0(uint32_t now) {
 // ---------------- 除錯輸出 ----------------
 
 // 每秒在序列埠印一行目前狀態（config.h 的 DEBUG_SERIAL 設 0 時整段不編譯）
-// 格式：[st] 模式 指令 速度 PWM | 左/前/右 後方 危險等級 | 各 Grafcet 步驟 | 掃描次數 loop 最長時間 連線數
+// 格式：[st] 模式 指令 速度 PWM | 前方 後方 危險等級 | 各 Grafcet 步驟 | 前方筆數 loop 最長時間 連線數
 static void debug_print(uint32_t now) {
 #if DEBUG_SERIAL
     static uint32_t last;            // 上一次印出的時間（static：跨呼叫保留）
     if (now - last < 1000) return;   // 未滿 1 秒不印
     last = now;
     if (X7 || X0) return;            // 初始化與安全停止有自己的訊息，不印狀態
-    Serial.printf("[st] %s%s cmd=%s spd=%u pwm=%u | L/F/R=%u/%u/%u rear=%d %s/%s | G1=X%u G2=X%u G3=X%u G33=X%u G4=X%u | "
-                  "scan=%lu loop_max=%luus ws=%u\r\n",
+    Serial.printf("[st] %s%s cmd=%s spd=%u pwm=%u | front=%u rear=%d %s/%s | G1=X%u G2=X%u G3=X%u G33=X%u G4=X%u | "
+                  "n=%lu loop_max=%luus ws=%u\r\n",
                   g_status.mode == MODE_AUTO ? "AUTO" : "MANUAL", g_status.assist ? "+assist" : "",
-                  dir_str(g_cmd.dir), (unsigned)g_cmd.speed, (unsigned)motion_pwm(), (unsigned)g_radar.sector_min[SEC_L],
-                  (unsigned)g_radar.sector_min[SEC_F], (unsigned)g_radar.sector_min[SEC_R],
+                  dir_str(g_cmd.dir), (unsigned)g_cmd.speed, (unsigned)motion_pwm(), (unsigned)g_front.dist_mm,
                   g_rear.valid ? (int)g_rear.dist_mm : -1, hazard_str(g_status.hazard_front),
-                  hazard_str(g_status.hazard_rear), (unsigned)radar_step(), (unsigned)remote_step(),
-                  (unsigned)decision_step(), (unsigned)avoid_step(), (unsigned)motion_step(), (unsigned long)g_radar.scan_id, (unsigned long)report_loop_max_us(),
-                  (unsigned)remote_client_count());
+                  hazard_str(g_status.hazard_rear), (unsigned)front_step(), (unsigned)remote_step(),
+                  (unsigned)decision_step(), (unsigned)avoid_step(), (unsigned)motion_step(), (unsigned long)g_front.seq,
+                  (unsigned long)report_loop_max_us(), (unsigned)remote_client_count());
 #endif
 }
 

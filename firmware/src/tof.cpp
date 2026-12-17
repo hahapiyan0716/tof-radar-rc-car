@@ -1,5 +1,5 @@
 // ============================================================================
-// tof.cpp — 兩顆 VL53L0X 共用的 FB：A121／A61、A122／A62，以及開機初始化 tof_init_pair()
+// tof.cpp — 兩顆 VL53L0X 共用的 FB：A11／A61、A12／A62、A13／A63，以及開機初始化 tof_init_pair()
 //
 // 使用 Pololu 的 VL53L0X 函式庫做初始化（init() 內有複雜的校正流程），
 // 但量測改成自己寫的非阻塞版本（start → data_ready → read），
@@ -115,7 +115,7 @@ bool tof_init_rear() {
     return rear_ready;
 }
 
-// A121／A61：發出單次量測，不等待結果
+// A11／A61：發出單次量測，不等待結果
 bool tof_start(TofId id) {
     VL53L0X &s = sensors[id];
     // 先清除上一次的完成旗標，data_ready 才不會讀到舊結果
@@ -136,7 +136,7 @@ bool tof_start(TofId id) {
     return s.last_status == 0;
 }
 
-// A121／A61：量測完成了沒（讀中斷狀態暫存器）
+// A11／A61：量測完成了沒（讀中斷狀態暫存器）
 bool tof_data_ready(TofId id) {
     VL53L0X &s = sensors[id];
     uint8_t st = s.readReg(VL53L0X::RESULT_INTERRUPT_STATUS);
@@ -146,7 +146,7 @@ bool tof_data_ready(TofId id) {
 
 bool tof_bus_ok(TofId id) { return sensors[id].last_status == 0; }
 
-// A121／A61：讀出距離並清除完成旗標
+// A11／A61：讀出距離並清除完成旗標
 uint16_t tof_read_mm(TofId id) {
 #if TEST_REAR_FAIL
     if (id == TOF_REAR) return TOF_ERR;   // 故障注入：車尾一律回傳錯誤
@@ -159,7 +159,7 @@ uint16_t tof_read_mm(TofId id) {
     return ok ? mm : TOF_ERR;
 }
 
-// A122／A62：原始讀值 → RangeSample（距離＋旗標＋量測開始時間）
+// A12／A62：原始讀值 → RangeSample（距離＋旗標＋量測開始時間）
 RangeSample validate_range(uint16_t raw, uint32_t ts) {
     RangeSample r{0, RF_INVALID, ts};
     if (raw == 65535 || raw == TOF_ERR) return r;   // 65535：函式庫的逾時值；TOF_ERR：I²C 錯誤
@@ -171,4 +171,56 @@ RangeSample validate_range(uint16_t raw, uint32_t ts) {
     r.mm = raw;
     r.flag = RF_OK;
     return r;
+}
+
+// ---------------- A13／A63 平滑距離（前後共用） ----------------
+
+void smoother_reset(RangeSmoother &sm) { sm.n = sm.pos = sm.invalid_run = 0; }
+
+// 取中位數：複製一份再排序，不改動原陣列
+static uint16_t median(const uint16_t *v, uint8_t n) {
+    uint16_t a[RANGE_MEDIAN_N];
+    for (uint8_t i = 0; i < n; i++) a[i] = v[i];
+    for (uint8_t i = 1; i < n; i++) {   // 最多 3 筆，插入排序即可
+        uint16_t x = a[i];
+        int8_t j = i - 1;
+        while (j >= 0 && a[j] > x) {
+            a[j + 1] = a[j];
+            j--;
+        }
+        a[j + 1] = x;
+    }
+    return a[n / 2];   // n = 1 → a[0]；n = 2 → a[1]（兩筆中較大的）；n = 3 → a[1]
+}
+
+// 中位數能濾掉單筆突然跳很大或很小的雜訊，又不像平均值那樣被極端值拉走。
+// 超量程（RF_OUT_OF_RANGE，以 RANGE_MAX 代入）也算有效值，代表「很遠、暢通」。
+void range_smooth(RangeSmoother &sm, const RangeSample &s, RangeData &out, uint32_t now) {
+    if (s.flag == RF_INVALID) {
+        if (sm.invalid_run < 255) sm.invalid_run++;   // 避免 uint8_t 溢位回到 0
+        if (sm.invalid_run >= RANGE_INVALID_LIMIT) {
+            out.valid = false;
+            sm.n = 0;   // 恢復後重新累積，不混用失效前的舊資料
+        }
+        // 未達連續 3 次時，沿用上一筆的距離、valid 與 fresh_ts（偶爾一筆失敗不影響）
+    } else {
+        sm.invalid_run = 0;
+        sm.mm[sm.pos] = s.mm;
+        sm.ts[sm.pos] = s.ts;
+        sm.pos = (sm.pos + 1) % RANGE_MEDIAN_N;   // 環狀：寫到尾端後回到 0
+        if (sm.n < RANGE_MEDIAN_N) sm.n++;
+        // 已存的 n 筆在環狀緩衝區中的位置不一定是 0～n-1，以 pos 往回推
+        uint16_t buf[RANGE_MEDIAN_N];
+        uint32_t oldest = UINT32_MAX;
+        for (uint8_t k = 0; k < sm.n; k++) {
+            uint8_t i = (sm.pos + RANGE_MEDIAN_N - 1 - k) % RANGE_MEDIAN_N;
+            buf[k] = sm.mm[i];
+            if (sm.ts[i] < oldest) oldest = sm.ts[i];
+        }
+        out.dist_mm = median(buf, sm.n);
+        out.fresh_ts = oldest;
+        out.valid = true;   // 一筆有效值就恢復
+        out.seq++;
+    }
+    out.ts = now;
 }

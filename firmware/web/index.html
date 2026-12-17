@@ -8,7 +8,7 @@
 
   與車子的通訊：WebSocket ws://<車子 IP>/ws，訊息都是 JSON
     手機 → 車子：drive（按住方向鍵時每 100 ms 重送）、mode、assist、hb（每 200 ms 心跳）
-    車子 → 手機：status（每 200 ms）、scan（每趟掃描）、fault（安全停止）
+    車子 → 手機：status（每 200 ms，含前後距離）、fault（安全停止）
 
   只用原生 HTML／CSS／JavaScript，不引用任何外部檔案（熱點模式下手機沒有網路）。
 -->
@@ -19,7 +19,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>TOF 雷達自走車</title>
 <style>
-  /* 顏色變數：ok 綠＝安全、warn 橘＝警告、stop 紅＝停止、off 灰＝失效／停用、acc 藍＝一般掃描點 */
+  /* 顏色變數：ok 綠＝安全、warn 橘＝警告、stop 紅＝停止、off 灰＝失效／停用、acc 藍＝感測範圍 */
   :root{--bg:#f4f5f2;--card:#fff;--ink:#1d2321;--mute:#6b7470;--line:#d9ddd8;--ok:#1f8a5b;--warn:#c98a12;--stop:#c8402f;--off:#9aa29e;--acc:#1f6f8b}
   /* 關閉點擊時的藍色高亮與文字選取，避免長按方向鍵時選到文字 */
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -39,7 +39,7 @@
   label.sw{display:flex;align-items:center;gap:6px;white-space:nowrap}
   label.sw input{width:20px;height:20px}
   canvas{width:100%;display:block}
-  /* 雷達圖下方的三格數字：前方、後方、指令 */
+  /* 距離圖下方的三格數字：前方、後方、指令 */
   .stat{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;text-align:center;font-size:13px}
   .stat b{display:block;font-size:17px;font-variant-numeric:tabular-nums}
   /* 受困、安全停止的提示橫幅，加上 show 才顯示 */
@@ -73,9 +73,9 @@
     <label class="sw"><input id="assist" type="checkbox" checked>協助避障</label>
   </div>
 
-  <!-- 雷達畫面（A54）與數值 -->
+  <!-- 距離畫面（A54）與數值：車子俯視圖，前後兩道感測範圍 -->
   <div class="card">
-    <canvas id="radar" width="440" height="270"></canvas>
+    <canvas id="view" width="440" height="270"></canvas>
     <div class="stat">
       <div>前方<b id="sF">—</b></div>
       <div>後方<b id="sB">—</b></div>
@@ -95,7 +95,7 @@
   <div class="mute">按住方向鍵行駛，放開即停。自動模式下方向鍵停用。斷線 0.5 秒會自動停車。</div>
 </main>
 <script>
-// A211 呈現操控元件、A212 產生操控訊息（G21）、A54 繪製雷達畫面
+// A211 呈現操控元件、A212 產生操控訊息（G21）、A54 繪製距離畫面
 const $ = id => document.getElementById(id);   // 簡寫：$('spd') 取得 id="spd" 的元素
 // 方向字元 → 畫面顯示的中文
 const DIR_TXT = {F:'前進',B:'後退',L:'左轉',R:'右轉',S:'停止'};
@@ -106,7 +106,7 @@ const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).
 
 let ws = null, synced = false, mode = 'MANUAL';   // synced：已用車子回報的狀態同步過協助開關
 let held = null, resendTimer = null;   // G21：目前按住的方向
-let lastScan = null, lastStatus = null;   // 最近一次收到的 scan、status（重畫雷達用）
+let lastStatus = null;   // 最近一次收到的 status（重畫距離圖用）
 let faulted = false;   // 安全停止中：車子不再送狀態，畫面上的資料都是失效前的舊值
 
 // 送出一個 JSON 訊息；還沒連上（readyState ≠ 1）時直接忽略
@@ -132,7 +132,6 @@ function connect(){
   ws.onmessage = ev => {
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     if (m.t === 'status') onStatus(m);
-    else if (m.t === 'scan') { lastScan = m; draw(); }
     else if (m.t === 'fault') onFault(m);
   };
 }
@@ -194,7 +193,7 @@ function onFault(m){
   draw();
 }
 
-// 收到 status：更新模式、協助開關、數值與顏色、受困提示，並重畫雷達
+// 收到 status：更新模式、協助開關、數值與顏色、受困提示，並重畫距離圖
 function onStatus(m){
   faulted = false;   // 重置後第一筆狀態就恢復正常顯示
   $('ctl').classList.remove('off');
@@ -207,7 +206,7 @@ function onStatus(m){
   $('mAUTO').classList.toggle('sel', mode === 'AUTO');
   $('pad').classList.toggle('off', mode === 'AUTO');   // 自動模式停用方向鍵
   if (mode === 'AUTO' && held) release();
-  $('sF').textContent = m.sec[1] + ' mm';   // sec = [左, 前, 右]
+  $('sF').textContent = m.front < 0 ? '—' : m.front + ' mm';   // front = -1 代表還沒有資料
   $('sF').style.color = css(HZ_COLOR[m.hz]);
   $('sB').textContent = m.rear < 0 ? '失效' : m.rear + ' mm';   // rear = -1 代表後方失效
   $('sB').style.color = css(HZ_COLOR[m.rhz]);
@@ -217,49 +216,56 @@ function onStatus(m){
   draw();
 }
 
-// A54：雷達畫面（上方為車頭，-80° 在左）
-// 座標：車子在畫面下方中央（cx, cy），距離 1200 mm 對應半徑 R；角度 0° 朝上、負角度往左
+// A54：距離畫面（車子俯視圖，上方為車頭）
+// 前後兩顆感測器都固定朝向，畫成兩道約 25° 的扇形（VL53L0X 的視角），長度＝量到的距離，
+// 顏色依危險等級：綠＝安全、橘＝警告、紅＝停止、灰＝失效。距離 1200 mm 對應扇形的最大長度。
 function draw(){
-  const c = $('radar'), g = c.getContext('2d'), W = c.width, H = c.height;
-  const cx = W / 2, cy = H - 34, R = H - 50, MAX = 1200, k = R / MAX;
+  const c = $('view'), g = c.getContext('2d'), W = c.width, H = c.height;
+  const cx = W / 2, cy = H / 2, MAX = 1200, CAR_W = 28, CAR_H = 40;
+  const k = (H / 2 - CAR_H / 2 - 6) / MAX;   // 每 mm 幾個像素：最遠的距離剛好畫到畫面邊緣
+  const HALF = 12.5 * Math.PI / 180;        // 視角的一半
   g.clearRect(0, 0, W, H);
-  g.lineWidth = 1; g.strokeStyle = css('--line'); g.fillStyle = css('--mute'); g.font = '11px system-ui';
-  // 距離刻度圓弧（300、600、900、1200 mm）
+  g.lineWidth = 1; g.font = '11px system-ui';
+  // 距離刻度（300、600、900、1200 mm）：車頭往上、車尾往下各一組
+  g.strokeStyle = css('--line'); g.fillStyle = css('--mute');
   for (const r of [300, 600, 900, 1200]) {
-    g.beginPath(); g.arc(cx, cy, r * k, Math.PI * (1 + 0.06), Math.PI * (2 - 0.06)); g.stroke();
-    g.fillText(r, cx + 3, cy - r * k + 12);
-  }
-  // 9 個掃描角度的放射線
-  for (let a = -80; a <= 80; a += 20) {
-    const t = a * Math.PI / 180; g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + R * Math.sin(t), cy - R * Math.cos(t)); g.stroke();
-  }
-  // 掃描點：極座標（角度, 距離）→ 畫面座標；無效點（-1）畫在最外圈
-  if (lastScan) {
-    const pts = lastScan.pts.map(([a, d]) => { const t = a * Math.PI / 180, r = (d < 0 ? MAX : d) * k; return {x: cx + r * Math.sin(t), y: cy - r * Math.cos(t), d}; });
-    // 把各點連成多邊形並填色，表示目前看得到的空間
-    g.beginPath(); g.moveTo(cx, cy); pts.forEach(p => g.lineTo(p.x, p.y)); g.closePath();
-    g.fillStyle = faulted ? 'rgba(154,162,158,.12)' : 'rgba(31,111,139,.12)'; g.fill();
-    // 每個點依距離上色：< 300 紅、< 350 橘、其他藍、無效灰（與韌體的 SAFE_DIST、BLOCK_DIST 對應）
-    for (const p of pts) {
-      g.fillStyle = faulted || p.d < 0 ? css('--off') : p.d < 300 ? css('--stop') : p.d < 350 ? css('--warn') : css('--acc');
-      g.beginPath(); g.arc(p.x, p.y, 5, 0, 7); g.fill();
+    for (const s of [-1, 1]) {
+      const y = cy + s * (CAR_H / 2 + r * k);
+      g.beginPath(); g.moveTo(cx - 60, y); g.lineTo(cx + 60, y); g.stroke();
+      g.fillText(r, cx + 64, y + 4);
     }
   }
-  // 車體與後方距離
-  g.fillStyle = css('--ink'); g.fillRect(cx - 14, cy - 10, 28, 36);
-  if (lastStatus && !faulted) {
-    g.fillStyle = css(HZ_COLOR[lastStatus.rhz]); g.fillRect(cx - 14, cy + 28, 28, 4);
-    g.fillStyle = css('--mute');
-    g.fillText(lastStatus.rear < 0 ? '後方失效' : '後 ' + lastStatus.rear + ' mm', cx + 20, cy + 32);
+  // 一道扇形：從車頭（dir = -1）或車尾（dir = +1）往外，長度 d（mm，-1 = 失效）
+  function beam(dir, d, hz){
+    const y0 = cy + dir * CAR_H / 2;
+    const len = (d < 0 ? MAX : Math.min(d, MAX)) * k;
+    const color = faulted || d < 0 ? css('--off') : css(HZ_COLOR[hz] || '--acc');
+    g.beginPath(); g.moveTo(cx, y0);
+    g.arc(cx, y0, len, dir < 0 ? -Math.PI / 2 - HALF : Math.PI / 2 - HALF, dir < 0 ? -Math.PI / 2 + HALF : Math.PI / 2 + HALF);
+    g.closePath();
+    g.globalAlpha = 0.18; g.fillStyle = color; g.fill();
+    g.globalAlpha = 1; g.strokeStyle = color; g.lineWidth = 2; g.stroke(); g.lineWidth = 1;
+    // 量到的位置畫一條粗線（障礙物）
+    if (d >= 0 && d < MAX) {
+      const y = y0 + dir * len, w = len * Math.tan(HALF);
+      g.lineWidth = 4; g.beginPath(); g.moveTo(cx - w, y); g.lineTo(cx + w, y); g.stroke(); g.lineWidth = 1;
+    }
   }
-  if (faulted) {   // 舊的掃描點仍畫出來（灰色），讓使用者知道失效前看到什麼，但標明已停止更新
+  if (lastStatus) {
+    beam(-1, lastStatus.front, lastStatus.hz);
+    beam(1, lastStatus.rear, lastStatus.rhz);
+  }
+  // 車體
+  g.fillStyle = css('--ink'); g.fillRect(cx - CAR_W / 2, cy - CAR_H / 2, CAR_W, CAR_H);
+  g.fillStyle = '#fff'; g.fillRect(cx - 6, cy - CAR_H / 2 + 3, 12, 4);   // 車頭標記
+  if (faulted) {   // 舊的距離仍畫出來（灰色），讓使用者知道失效前看到什麼，但標明已停止更新
     g.fillStyle = css('--stop'); g.font = 'bold 13px system-ui';
     g.fillText('感測已停止', 4, 16);
     g.fillText('畫面為失效前的資料', 4, 34);
   }
 }
 
-// 頁面載入：先畫空的雷達，再開始連線
+// 頁面載入：先畫空的距離圖，再開始連線
 draw();
 connect();
 </script>
