@@ -65,3 +65,53 @@ void bench_i2c_check() {
         Serial.printf("[i2c]   0x%02X %s\r\n", a, ok ? "有回應" : "沒有回應");
     }
 }
+
+// ---------------- 距離監看 ----------------
+
+constexpr uint32_t SUMMARY_MS = 1000;   // 每 1 秒印一次摘要
+
+// 只清統計視窗，不清 last_ts（間隔要接續計算）
+static void window_reset(RangeWatch &w, uint32_t now) {
+    w.win_at = now;
+    w.n = w.n_valid = 0;
+    w.mn = UINT16_MAX;   // 先設成最大值，第一筆就會更新
+    w.mx = 0;
+    w.sum = 0;
+    w.gap_max = 0;
+}
+
+void range_watch_reset(RangeWatch &w, uint32_t now) {
+    w.last_ts = 0;
+    window_reset(w, now);
+}
+
+void range_watch_update(RangeWatch &w, const RangeData &d, uint32_t now) {
+    if (d.ts != w.last_ts) {   // G1 X13／G6 X63 發布了一筆新的 RangeData
+        uint32_t gap = w.last_ts ? d.ts - w.last_ts : 0;   // 與上一筆的間隔；第一筆沒有上一筆，記 0
+        w.last_ts = d.ts;
+        w.n++;
+        if (gap > w.gap_max) w.gap_max = gap;
+        if (d.valid && d.seq > 0) {
+            w.n_valid++;
+            w.sum += d.dist_mm;
+            if (d.dist_mm < w.mn) w.mn = d.dist_mm;
+            if (d.dist_mm > w.mx) w.mx = d.dist_mm;
+        }
+        if (w.verbose) {
+            Serial.printf("[%6lu ms] %s %u mm valid=%d 間隔 %lu ms\r\n", (unsigned long)now, w.name, (unsigned)d.dist_mm,
+                          (int)d.valid, (unsigned long)gap);
+        }
+    }
+    if (now - w.win_at < SUMMARY_MS) return;
+    uint32_t span = now - w.win_at;
+    if (w.n_valid) {
+        Serial.printf("[%6lu ms] %s %u mm（這 1 秒 %u～%u、平均 %lu）｜%u 筆，平均 %lu ms 一筆、最長間隔 %lu ms｜valid=%s\r\n",
+                      (unsigned long)now, w.name, (unsigned)d.dist_mm, (unsigned)w.mn, (unsigned)w.mx,
+                      (unsigned long)(w.sum / w.n_valid), (unsigned)w.n, (unsigned long)(w.n ? span / w.n : 0),
+                      (unsigned long)w.gap_max, d.valid ? "true" : "false");
+    } else {
+        Serial.printf("[%6lu ms] %s失效（valid=false）｜這 1 秒 %u 筆、都無效，%s\r\n", (unsigned long)now, w.name,
+                      (unsigned)w.n, w.fail_text);
+    }
+    window_reset(w, now);
+}

@@ -9,9 +9,8 @@
       "id": "tofF",
       "top": -120,
       "left": 260,
-      "attrs": { "leftMm": "800", "frontMm": "800", "rightMm": "800" }
+      "attrs": { "frontMm": "800" }
     },
-    { "type": "wokwi-servo", "id": "servo", "top": -150, "left": 420, "attrs": {} },
     { "type": "chip-vl53l0x", "id": "tofR", "top": 260, "left": 260, "attrs": { "frontMm": "800" } },
     {
       "type": "wokwi-pushbutton",
@@ -35,17 +34,12 @@
     [ "esp:GND.2", "tofF:GND", "black", [] ],
     [ "esp:8", "tofF:SDA", "blue", [] ],
     [ "esp:9", "tofF:SCL", "orange", [] ],
-    [ "esp:14", "tofF:SERVO", "purple", [] ],
 
     [ "esp:3V3.2", "tofR:VIN", "red", [] ],
     [ "esp:GND.3", "tofR:GND", "black", [] ],
     [ "esp:8", "tofR:SDA", "blue", [] ],
     [ "esp:9", "tofR:SCL", "orange", [] ],
     [ "esp:7", "tofR:XSHUT", "gray", [] ],
-
-    [ "esp:14", "servo:PWM", "purple", [] ],
-    [ "esp:5V", "servo:V+", "red", [] ],
-    [ "esp:GND.4", "servo:GND", "black", [] ],
 
     [ "esp:0", "btnBoot:1.r", "white", [] ],
     [ "esp:GND.1", "btnBoot:2.r", "black", [] ],

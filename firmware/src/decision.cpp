@@ -3,7 +3,7 @@
 //
 // 檔案分三段：
 //   1. 純計算的 FB：只看參數、回傳結果，可在電腦上單獨測試
-//   2. G33 規劃避障動作：依雷達資料決定要前進、轉向、後退還是迴轉，產生「建議」
+//   2. G33 規劃避障動作：依前後距離決定要前進、原地轉向找路、後退還是受困，產生「建議」
 //   3. G3 決定運動指令：依模式（手動／自動）取得候選指令，經安全過濾後發布 g_cmd
 //
 // 指令的產生路徑：
@@ -14,7 +14,7 @@
 
 #include <Arduino.h>
 
-#include "radar.h"    // g_radar
+#include "front.h"    // g_front
 #include "rear.h"     // g_rear
 #include "remote.h"   // remote_pop_event()
 
@@ -23,68 +23,59 @@ SystemStatus g_status;    // 給 A5 的系統狀態（單一寫入者：G3 X31�
 
 // ======================= 純計算的 FB =======================
 
-// A341：前方危險等級。沒有資料（第一趟掃描前）或 valid = false 一律視為 STOP
-Hazard hazard_front(const RadarData &radar) {
-    if (!radar.valid || radar.scan_id == 0) return HZ_STOP;
-    uint16_t f = radar.sector_min[SEC_F];   // 只看前扇區（-20°～+20°）
-    if (f < STOP_DIST) return HZ_STOP;      // < 60 mm
-    if (f < SAFE_DIST) return HZ_WARN;      // < 300 mm
+// A341：前方危險等級。還沒有資料（seq = 0）或 valid = false 一律視為 STOP
+Hazard hazard_front(const RangeData &front) {
+    if (!front.valid || front.seq == 0) return HZ_STOP;
+    if (front.dist_mm < STOP_DIST) return HZ_STOP;   // < 60 mm
+    if (front.dist_mm < SAFE_DIST) return HZ_WARN;   // < 300 mm
     return HZ_SAFE;
 }
 
 // A341：後方危險等級。valid = false → INVALID（只禁止後退，不會讓車子安全停止）
-Hazard hazard_rear(const RearData &rear) {
+Hazard hazard_rear(const RangeData &rear) {
     if (!rear.valid) return HZ_INVALID;
     if (rear.dist_mm < REAR_STOP_DIST) return HZ_STOP;   // < 50 mm
     if (rear.dist_mm < REAR_SAFE_DIST) return HZ_WARN;   // < 200 mm
     return HZ_SAFE;
 }
 
-// 可原地轉向（1.5 節）：前方 ≠ 停止 ∧ 後方 ≠ 停止 ∧ 左右 ≥ SIDE_STOP_DIST；後方失效時不檢查後方
-// 原地轉向時車頭、車尾、兩側都會掃過一個圓，任何一邊太近都會擦撞。
-bool spin_clear(const RadarData &radar, const RearData &rear) {
-    if (hazard_front(radar) == HZ_STOP) return false;
-    if (hazard_rear(rear) == HZ_STOP) return false;   // INVALID 不等於 STOP，所以後方失效時不擋轉向
-    return radar.sector_min[SEC_L] >= SIDE_STOP_DIST && radar.sector_min[SEC_R] >= SIDE_STOP_DIST;
+// 可原地轉向（1.5 節）：前方 ≠ 停止 ∧ 後方 ≠ 停止；後方失效時不檢查後方
+// 原地轉向時車頭、車尾都會掃過一個圓，前後任何一邊太近都會擦撞。
+// 車身兩側沒有感測器，看不到側邊的障礙物（已知限制，8.3 節）。
+bool spin_clear(const RangeData &front, const RangeData &rear) {
+    if (hazard_front(front) == HZ_STOP) return false;
+    return hazard_rear(rear) != HZ_STOP;   // INVALID 不等於 STOP，所以後方失效時不擋轉向
 }
 
 // A331（1.3 節的狀態表）：把距離整理成一組布林條件，讓 A332 用來選動作
-AvoidState avoid_eval(const RadarData &radar, const RearData &rear) {
+// turns：這次受阻後已經連續原地轉了幾次（G33 記錄，重新前進時歸零）
+AvoidState avoid_eval(const RangeData &front, const RangeData &rear, uint8_t turns) {
     AvoidState s{};   // {} 讓所有欄位先歸零
-    s.L = radar.sector_min[SEC_L];
-    s.F = radar.sector_min[SEC_F];
-    s.R = radar.sector_min[SEC_R];
-    s.f_block = s.F < BLOCK_DIST;   // < 350 mm 視為該方向受阻
-    s.l_block = s.L < BLOCK_DIST;
-    s.r_block = s.R < BLOCK_DIST;
-    s.three_block = s.f_block && s.l_block && s.r_block;
-    s.spin_ok = spin_clear(radar, rear);
-    // 前方受阻時，若三面都受阻或空間不夠原地轉，就必須先後退
-    s.need_back = s.f_block && (s.three_block || !s.spin_ok);
+    s.F = front.dist_mm;
+    s.f_block = s.F < BLOCK_DIST;   // < 350 mm 視為前方受阻
+    s.spin_ok = spin_clear(front, rear);
+    s.circled = turns >= MAX_TURNS;
     s.rear_clear = rear.valid && rear.dist_mm >= REAR_BLOCK_DIST;   // 失效視為受阻（不敢盲退）
     return s;
 }
 
-// A332：六個互斥且完整的條件（1.3 節），由上往下判斷，第一個成立的就是答案
+// A332：四個互斥且完整的條件（1.3 節），由上往下判斷，第一個成立的就是答案
 AvoidAction avoid_choose(const AvoidState &s) {
-    if (!s.f_block) return AV_FWD;                              // 1. 前方暢通 → 前進
-    if (!s.need_back) return s.L >= s.R ? AV_LEFT : AV_RIGHT;   // 2、3. 不必後退 → 轉向較空的一側（相等取左）
-    if (s.rear_clear) return AV_BACK;                           // 4. 需後退 ∧ 後方暢通 → 後退
-    if (s.spin_ok) return AV_ESCAPE;                            // 5. 後方受阻 ∧ 可原地轉向 → 迴轉脫困
-    return AV_TRAPPED;                                          // 6. 受困：前進、轉向、後退都不行
+    if (!s.f_block) return AV_FWD;                  // 1. 前方暢通 → 前進
+    if (s.spin_ok && !s.circled) return AV_TURN;    // 2. 可以原地轉、還沒轉滿一圈 → 轉一小段再看
+    if (s.rear_clear) return AV_BACK;               // 3. 轉不了或轉一圈都不通 ∧ 後方暢通 → 後退
+    return AV_TRAPPED;                              // 4. 受困：前進、轉向、後退都不行
 }
 
 // A333：動作 → 避障建議（動作＋方向＋持續時間＋受困旗標）
 // Advice{動作, 方向, 持續時間 ms, 受困}
-Advice avoid_duration(AvoidAction a, Dir esc_dir) {
+Advice avoid_duration(AvoidAction a, Dir turn_dir) {
     switch (a) {
-    case AV_FWD: return Advice{a, DIR_FWD, 0, false};                       // 前進：持續到下次評估
-    case AV_LEFT: return Advice{a, DIR_LEFT, (uint16_t)TURN_MS, false};
-    case AV_RIGHT: return Advice{a, DIR_RIGHT, (uint16_t)TURN_MS, false};
+    case AV_FWD: return Advice{a, DIR_FWD, 0, false};                        // 前進：持續到下次評估
+    case AV_TURN: return Advice{a, turn_dir, (uint16_t)TURN_MS, false};      // 轉向方向由 G33 鎖定後傳入
     case AV_BACK: return Advice{a, DIR_BACK, (uint16_t)BACK_MS, false};
-    case AV_ESCAPE: return Advice{a, esc_dir, (uint16_t)ESCAPE_TURN_MS, false};   // 迴轉方向由 G33 鎖定後傳入
     case AV_TRAPPED: return Advice{a, DIR_STOP, (uint16_t)TRAPPED_WAIT_MS, true};
-    default: return Advice{AV_WAIT, DIR_STOP, 0, false};                    // 其他（含 AV_WAIT）→ 停車等待
+    default: return Advice{AV_WAIT, DIR_STOP, 0, false};                     // 其他（含 AV_WAIT）→ 停車等待
     }
 }
 
@@ -102,11 +93,9 @@ MotionCmd assist_apply(const MotionCmd &manual, const Advice &adv, Mode mode, bo
     switch (adv.action) {
     case AV_FWD:
         return manual;   // 前方暢通：照使用者的指令前進
-    case AV_LEFT:
-    case AV_RIGHT:
-    case AV_ESCAPE:   // 迴轉照建議方向原地轉向，速度沿用手動速度
+    case AV_TURN:        // 前方受阻：照建議方向原地轉向，速度沿用手動速度
         return MotionCmd{adv.dir, manual.speed, adv.duration_ms, SRC_ASSIST};
-    default:          // 後退、受困、等新掃描 → 停車（不替使用者倒車）
+    default:             // 後退、受困、等新讀值 → 停車（不替使用者倒車）
         return MotionCmd{DIR_STOP, 0, 0, SRC_ASSIST};
     }
 }
@@ -115,11 +104,9 @@ MotionCmd assist_apply(const MotionCmd &manual, const Advice &adv, Mode mode, bo
 MotionCmd advice_to_cmd(const Advice &adv) {
     switch (adv.action) {
     case AV_FWD: return MotionCmd{DIR_FWD, AUTO_SPEED, 0, SRC_AUTO};
-    case AV_LEFT:
-    case AV_RIGHT:
-    case AV_ESCAPE: return MotionCmd{adv.dir, TURN_SPEED, adv.duration_ms, SRC_AUTO};
+    case AV_TURN: return MotionCmd{adv.dir, TURN_SPEED, adv.duration_ms, SRC_AUTO};
     case AV_BACK: return MotionCmd{DIR_BACK, BACK_SPEED, adv.duration_ms, SRC_AUTO};
-    default: return MotionCmd{DIR_STOP, 0, 0, SRC_AUTO};   // 受困、等新掃描 → 停車
+    default: return MotionCmd{DIR_STOP, 0, 0, SRC_AUTO};   // 受困、等新讀值 → 停車
     }
 }
 
@@ -131,7 +118,7 @@ MotionCmd motion_filter(const MotionCmd &cand, Hazard hz_f, Hazard hz_r, bool sp
     case DIR_FWD: ok = hz_f == HZ_SAFE; break;    // 前進：前方必須 SAFE（WARN 也不行）
     case DIR_BACK: ok = hz_r == HZ_SAFE; break;   // 後退：後方必須 SAFE；失效（INVALID）時不允許
     case DIR_LEFT:
-    case DIR_RIGHT: ok = spin_ok; break;          // 原地轉向：四周要有空間
+    case DIR_RIGHT: ok = spin_ok; break;          // 原地轉向：前後要有空間
     default: ok = true; break;                    // 停止永遠允許
     }
     if (ok) return cand;
@@ -140,42 +127,45 @@ MotionCmd motion_filter(const MotionCmd &cand, Hazard hz_f, Hazard hz_r, bool sp
 
 // ======================= G33 規劃避障動作（6.7 節） =======================
 //
-// X330 評估：等第一趟掃描完成後，用 A331/A332 選出分支
-//   ├─ AV_FWD    → X331 前進（送出一次建議就回 X330 重新評估）
-//   ├─ AV_LEFT   → X332 左轉 TURN_MS     → X336
-//   ├─ AV_RIGHT  → X333 右轉 TURN_MS     → X336
-//   ├─ AV_BACK   → X334 後退 BACK_MS（或後方變近就提早結束）→ X337
-//   ├─ AV_ESCAPE → X337 迴轉 ESCAPE_TURN_MS → X336
-//   └─ AV_TRAPPED→ X335 停車等 TRAPPED_WAIT_MS → X330
-// X336 等新掃描：轉完向後，舊的掃描資料是轉向前量的，必須等「轉完之後才量」的新資料再評估
+// X330 評估：有前方資料後，用 A331/A332 選出分支
+//   ├─ AV_FWD    → X331 前進（送出一次建議就回 X330 重新評估；轉向次數歸零、解除方向鎖定）
+//   ├─ AV_TURN   → X332 原地轉向 TURN_MS（轉向次數 +1）→ X335
+//   ├─ AV_BACK   → X333 後退 BACK_MS（或後方變近就提早結束；轉向次數歸零）→ X335
+//   └─ AV_TRAPPED→ X334 停車等 TRAPPED_WAIT_MS → X330
+// X335 等新讀值：轉完向後，舊的前方資料是轉向前量的，必須等「轉完之後才量」的新資料再評估
+//
+// 轉向方向：第一次受阻時鎖定一個方向，之後一直往同一邊轉，避免左右來回擺盪；
+// 重新前進時解除鎖定，下一次受阻改往另一邊轉（看不到左右，輪流試兩邊）。
 
 // 步驟旗標（同一時間只有一個為 true）
-static bool X330, X331, X332, X333, X334, X335, X336, X337;
+static bool X330, X331, X332, X333, X334, X335;
 static uint32_t t33_in;         // 進入目前步驟的時間
 static AvoidAction branch;      // X330 選出的分支
-static bool branch_ready, cmd_emitted;   // 完成訊號：X330 已評估完、X331 已送出建議
+// 完成訊號：X330 已評估完、X331 已送出建議、X332／X333 的進入動作已做過
+static bool branch_ready, cmd_emitted, entry_done;
 static Advice advice;           // G33 的輸出（G3 讀取）
-static Dir esc_dir;             // 迴轉方向鎖定（DIR_STOP = 尚未鎖定）；避免左右來回擺盪
-static uint32_t scan_at_wait;   // X336 進入時的 scan_id
+static Dir turn_dir;            // 轉向方向鎖定（DIR_STOP = 尚未鎖定）
+static Dir last_turn;           // 上一次鎖定的方向（下一次受阻改往另一邊）
+static uint8_t turns;           // 這次受阻後連續原地轉了幾次
 
 // G33 的步驟轉移：from 變 false、to 變 true，並清除完成訊號
-// 用參考（bool &）傳入步驟旗標，以 &from == &X336 這種位址比較判斷是哪個步驟
+// 用參考（bool &）傳入步驟旗標，以 &from == &X335 這種位址比較判斷是哪個步驟
 static void go33(bool &from, bool &to, uint32_t now) {
 #if DEBUG_SERIAL
-    // 除錯：X336 實際等了多久（設計上最多約兩趟掃描）
-    if (&from == &X336)
-        Serial.printf("[G33] X336 等新掃描 %lu ms（scan %lu → %lu）\r\n", (unsigned long)(now - t33_in),
-                      (unsigned long)scan_at_wait, (unsigned long)g_radar.scan_id);
+    // 除錯：X335 實際等了多久（設計上約 3 筆量測，60～100 ms）
+    if (&from == &X335) Serial.printf("[G33] X335 等新讀值 %lu ms（第 %u 次轉向後）\r\n", (unsigned long)(now - t33_in), (unsigned)turns);
 #endif
     from = false;
     to = true;
     t33_in = now;
-    branch_ready = cmd_emitted = false;
-    if (&to == &X336) scan_at_wait = g_radar.scan_id;   // X336：記下 t_in 與 scan_id
+    branch_ready = cmd_emitted = entry_done = false;
 }
 
-// 後方受阻：失效或 < REAR_BLOCK_DIST。X334 後退途中後方變近就提早結束
+// 後方受阻：失效或 < REAR_BLOCK_DIST。X333 後退途中後方變近就提早結束
 static bool rear_blocked() { return !(g_rear.valid && g_rear.dist_mm >= REAR_BLOCK_DIST); }
+
+// 前方有「轉完之後才量」的新資料：中位數用到的每一筆都在進入 X335 之後才開始量
+static bool front_fresh() { return g_front.seq > 0 && g_front.fresh_ts >= t33_in; }
 
 // G33 的轉移（一輪最多轉移一次）
 void grafcet33(uint32_t now) {
@@ -183,57 +173,62 @@ void grafcet33(uint32_t now) {
     if (X330 && branch_ready) {  // 評估完成 → 依分支轉移
         switch (branch) {
         case AV_FWD: go33(X330, X331, now); break;
-        case AV_LEFT: go33(X330, X332, now); break;
-        case AV_RIGHT: go33(X330, X333, now); break;
-        case AV_BACK: go33(X330, X334, now); break;
-        case AV_ESCAPE: go33(X330, X337, now); break;
-        default: go33(X330, X335, now); break;   // AV_TRAPPED
+        case AV_TURN: go33(X330, X332, now); break;
+        case AV_BACK: go33(X330, X333, now); break;
+        default: go33(X330, X334, now); break;   // AV_TRAPPED
         }
     } else if (X331 && cmd_emitted) go33(X331, X330, now);   // 前進：建議送出後立刻回去重新評估
-    else if (X332 && t >= TURN_MS) go33(X332, X336, now);    // 左轉時間到 → 等新掃描
-    else if (X333 && t >= TURN_MS) go33(X333, X336, now);    // 右轉時間到 → 等新掃描
-    else if (X334 && (t >= BACK_MS || rear_blocked())) go33(X334, X337, now);   // 後退完 → 迴轉
-    else if (X335 && t >= TRAPPED_WAIT_MS) go33(X335, X330, now);              // 受困等完 → 重新評估
-    // 等新掃描：scan_id 變了（有新的一趟），而且前扇區最早的量測時間在進入 X336 之後
-    // （確保前方三點全部是轉完之後才量的，不是轉向途中量到的）
-    else if (X336 && g_radar.scan_id != scan_at_wait && g_radar.f_ts >= t33_in) go33(X336, X330, now);
-    else if (X337 && t >= ESCAPE_TURN_MS) go33(X337, X336, now);               // 迴轉完 → 等新掃描
+    else if (X332 && t >= TURN_MS) go33(X332, X335, now);    // 轉向時間到 → 等新讀值
+    else if (X333 && (t >= BACK_MS || rear_blocked())) go33(X333, X335, now);   // 後退完 → 等新讀值
+    else if (X334 && t >= TRAPPED_WAIT_MS) go33(X334, X330, now);              // 受困等完 → 重新評估
+    else if (X335 && front_fresh()) go33(X335, X330, now);                     // 有新讀值 → 重新評估
 }
 
 // G33 的動作：每個步驟把對應的建議寫進 advice，G3 每 20 ms 讀一次
 void action33(uint32_t) {
-    if (X330 && !branch_ready && g_radar.scan_id > 0) {   // A331、A332（第一趟掃描完成後才評估）
-        branch = avoid_choose(avoid_eval(g_radar, g_rear));
+    if (X330 && !branch_ready && g_front.seq > 0) {   // A331、A332（有前方資料後才評估）
+        branch = avoid_choose(avoid_eval(g_front, g_rear, turns));
         branch_ready = true;
     }
     if (X331) {
         advice = avoid_duration(AV_FWD, DIR_STOP);
-        esc_dir = DIR_STOP;   // 能前進代表已脫困，清除迴轉方向鎖定
+        turn_dir = DIR_STOP;   // 能前進代表已找到路：解除方向鎖定、轉向次數歸零
+        turns = 0;
         cmd_emitted = true;
     }
-    if (X332) advice = avoid_duration(AV_LEFT, DIR_STOP);
-    if (X333) advice = avoid_duration(AV_RIGHT, DIR_STOP);
-    if (X334) advice = avoid_duration(AV_BACK, DIR_STOP);
-    if (X335) advice = avoid_duration(AV_TRAPPED, DIR_STOP);
-    if (X336) advice = Advice{AV_WAIT, DIR_STOP, 0, false};   // 等新掃描期間停車
-    if (X337) {
-        if (esc_dir == DIR_STOP) {   // 尚未鎖定：左 ≥ 右取左轉並鎖定
-            esc_dir = g_radar.sector_min[SEC_L] >= g_radar.sector_min[SEC_R] ? DIR_LEFT : DIR_RIGHT;
+    if (X332) {
+        if (!entry_done) {   // 進入時做一次：必要時鎖定方向、轉向次數 +1
+            if (turn_dir == DIR_STOP) {
+                turn_dir = last_turn == DIR_LEFT ? DIR_RIGHT : DIR_LEFT;   // 與上一次相反（第一次往左）
+                last_turn = turn_dir;
+            }
+            turns++;
+            entry_done = true;
         }
-        advice = avoid_duration(AV_ESCAPE, esc_dir);   // 鎖定後一直往同一邊轉，直到能前進為止
+        advice = avoid_duration(AV_TURN, turn_dir);
     }
+    if (X333) {
+        if (!entry_done) {   // 後退到新位置，可以再轉一圈找路
+            turns = 0;
+            entry_done = true;
+        }
+        advice = avoid_duration(AV_BACK, DIR_STOP);
+    }
+    if (X334) advice = avoid_duration(AV_TRAPPED, DIR_STOP);
+    if (X335) advice = Advice{AV_WAIT, DIR_STOP, 0, false};   // 等新讀值期間停車
 }
 
-// 回傳 G33 目前的步驟編號（330～337）
+// 回傳 G33 目前的建議（唯讀）
+Advice avoid_advice() { return advice; }
+
+// 回傳 G33 目前的步驟編號（330～335）
 uint16_t avoid_step() {
     if (X330) return 330;
     if (X331) return 331;
     if (X332) return 332;
     if (X333) return 333;
     if (X334) return 334;
-    if (X335) return 335;
-    if (X336) return 336;
-    return 337;
+    return 335;
 }
 
 // ======================= G3 決定運動指令（6.6 節） =======================
@@ -265,11 +260,13 @@ static void go3(bool &from, bool &to) {
 void decision_reset() {
     // G33 回到 X330
     X330 = true;
-    X331 = X332 = X333 = X334 = X335 = X336 = X337 = false;
+    X331 = X332 = X333 = X334 = X335 = false;
     t33_in = millis();
-    branch_ready = cmd_emitted = false;
+    branch_ready = cmd_emitted = entry_done = false;
     advice = Advice{AV_WAIT, DIR_STOP, 0, false};
-    esc_dir = DIR_STOP;
+    turn_dir = DIR_STOP;
+    last_turn = DIR_RIGHT;   // 第一次受阻往左轉
+    turns = 0;
 
     // G3 回到 X30
     X30 = true;
@@ -360,10 +357,10 @@ void action3(uint32_t now) {
         auto_cmd_ready = true;
     }
     if (X34 && !cmd_published) {   // A341 → A342 → A343
-        // A341：用最新的雷達與後方資料算危險等級
-        Hazard hf = hazard_front(g_radar);
+        // A341：用最新的前方與後方資料算危險等級
+        Hazard hf = hazard_front(g_front);
         Hazard hr = hazard_rear(g_rear);
-        bool spin_ok = spin_clear(g_radar, g_rear);
+        bool spin_ok = spin_clear(g_front, g_rear);
         // A342：安全過濾；A343：發布給 A4
         g_cmd = motion_filter(cand, hf, hr, spin_ok);
         g_status.hazard_front = hf;

@@ -27,3 +27,24 @@ void bench_banner(const char *title, const char *help);
 // 檢查 0x29、0x30 兩個位址有沒有回應（第一次呼叫時啟動 Wire）。
 // 沒有回應的位址 ESP32 核心會多印一行 [E] ... ESP_ERR_INVALID_STATE，屬於正常現象
 void bench_i2c_check();
+
+// ---------- 距離監看（bench_a1 前方、bench_a6 車尾共用） ----------
+// 每次 G1／G6 發布新的一筆 RangeData 就累計，每 1 秒印一行摘要：
+//   距離、這 1 秒的最小～最大與平均、筆數、平均幾 ms 一筆、最長間隔、valid
+#include "types.h"   // RangeData
+
+struct RangeWatch {
+    const char *name;        // 「前方」或「後方」
+    const char *fail_text;   // 失效時的影響，例如「禁止後退」
+    bool verbose;            // true = 每一筆都印
+    uint32_t last_ts;        // 上一筆 RangeData.ts
+    uint32_t win_at;         // 統計視窗開始時間
+    uint16_t n, n_valid;     // 這 1 秒收到幾筆、其中幾筆 valid
+    uint16_t mn, mx;         // 這 1 秒 valid 距離的最小、最大值
+    uint32_t sum;            // 這 1 秒 valid 距離的總和（算平均）
+    uint32_t gap_max;        // 視窗內最長的更新間隔
+};
+
+void range_watch_reset(RangeWatch &w, uint32_t now);   // 開始新的統計（開機、重新初始化時）
+// 每輪 loop() 呼叫：有新的一筆就累計（verbose 時印出），滿 1 秒印摘要
+void range_watch_update(RangeWatch &w, const RangeData &d, uint32_t now);

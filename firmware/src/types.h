@@ -2,7 +2,7 @@
 // types.h — 模組之間交換資料用的介面結構體（設計文件 5.1 節）
 //
 // 設計原則：每個結構只有一個「寫入者」（3.8 節），其他模組只讀不寫。
-//   例如 g_radar 只由 A1（G1 X15）寫入，A3、A5 只能讀。
+//   例如 g_front 只由 A1（G1 X13）寫入，A3、A5 只能讀。
 //   這樣不需要鎖（mutex），也不會出現兩個模組同時改同一筆資料的問題；
 //   出錯時也很容易追到是哪個模組寫的。
 //
@@ -10,7 +10,7 @@
 // ============================================================================
 #pragma once
 #include <stdint.h>
-#include "config.h"   // 需要 SCAN_POINTS 決定陣列長度
+#include "config.h"   // 需要 RANGE_MAX 等參數
 
 // 運動方向。DIR_LEFT／DIR_RIGHT 是「原地轉向」（左右輪反轉），不是邊走邊轉。
 enum Dir : uint8_t { DIR_STOP, DIR_FWD, DIR_BACK, DIR_LEFT, DIR_RIGHT };
@@ -22,10 +22,10 @@ enum Mode : uint8_t { MODE_MANUAL, MODE_AUTO };
 //   HZ_SAFE    安全，可往這個方向走
 //   HZ_WARN    太近，不允許往這個方向走
 //   HZ_STOP    非常近，不允許往這個方向走，也不允許原地轉向
-//   HZ_INVALID 感測器失效（只用在車尾），不允許後退
+//   HZ_INVALID 感測器失效（只用在車尾；前方失效會直接安全停止），不允許後退
 enum Hazard : uint8_t { HZ_SAFE, HZ_WARN, HZ_STOP, HZ_INVALID };
 
-// 單筆量測的旗標（A122／A62 的輸出）：
+// 單筆量測的旗標（A12／A62 的輸出）：
 //   RF_OK           正常讀值
 //   RF_OUT_OF_RANGE 超過量程（感測器回 8190/8191），距離以 RANGE_MAX 代入，代表「很遠」
 //   RF_INVALID      讀值無效（I²C 錯誤、逾時）
@@ -35,32 +35,22 @@ enum RangeFlag : uint8_t { RF_OK, RF_OUT_OF_RANGE, RF_INVALID };
 //   SRC_MANUAL 使用者手動、SRC_ASSIST 協助避障改寫、SRC_AUTO 自動模式、SRC_SAFETY 安全過濾強制停車
 enum Source : uint8_t { SRC_MANUAL, SRC_ASSIST, SRC_AUTO, SRC_SAFETY };
 
-// 三個扇區在 sector_min[] 的索引：左、前、右
-enum SectorIdx : uint8_t { SEC_L = 0, SEC_F = 1, SEC_R = 2 };
-
-// A122／A62 的輸出：一筆量測 = 距離＋旗標＋量測開始時間
+// A12／A62 的輸出：一筆量測 = 距離＋旗標＋量測開始時間
 struct RangeSample {
     uint16_t mm;        // 距離（mm）；超量程時為 RANGE_MAX
     RangeFlag flag;     // 這筆是否可信
     uint32_t ts;        // 量測「開始」的 millis()，用來判斷資料是否夠新
 };
 
-// 前方雷達的一趟掃描結果。寫入者：A1（G1 X15），讀取者：A3、A5
-struct RadarData {
-    uint16_t dist_mm[SCAN_POINTS];   // 9 個角度各自的距離（index 0 = 最左 -80°）
-    RangeFlag flag[SCAN_POINTS];     // 9 個角度各自的旗標
-    uint16_t sector_min[3];          // 左／前／右三個扇區的最小距離（用 SEC_L/F/R 取值）
-    bool valid;                      // 這一趟是否可信（無效點 < SCAN_INVALID_LIMIT）
-    uint32_t scan_id;                // 第幾趟；0 表示還沒有完成過任何一趟
-    uint32_t ts;                     // 發布時間（millis()）
-    uint32_t f_ts;                   // 前扇區三點中最早的量測開始時間（G33 X336 用來確認是「轉完之後」才量的）
-};
-
-// 車尾距離。寫入者：A6（G6 X63），讀取者：A3、A5
-struct RearData {
-    uint16_t dist_mm;   // 平滑（中位數）後的距離（mm）
-    bool valid;         // false = 連續多次無效，視為感測器失效
-    uint32_t ts;        // 最後一次更新時間（millis()）
+// 一顆固定朝向的距離感測器平滑後的結果（A13／A63 的輸出）。前方與車尾用同一個結構：
+//   g_front：寫入者 A1（G1 X13），讀取者 A3、A5、G0
+//   g_rear ：寫入者 A6（G6 X63），讀取者 A3、A5
+struct RangeData {
+    uint16_t dist_mm;    // 平滑（中位數）後的距離（mm）
+    bool valid;          // false = 連續 RANGE_INVALID_LIMIT 次無效，視為感測器失效
+    uint32_t ts;         // 最後一次更新時間（millis()）
+    uint32_t fresh_ts;   // 中位數用到的幾筆裡最早的量測開始時間（G33 X335 用來確認是「轉完之後」才量的）
+    uint32_t seq;        // 累計收到幾筆有效值；0 表示還沒有資料
 };
 
 // 操控事件種類：行駛、切換模式、切換協助避障、停車（斷線時由 G2 產生）

@@ -3,10 +3,10 @@
 //
 // 硬體：只要 ESP32（USB 供電即可），不接感測器、馬達也不會動。
 // G2（grafcet2／action2）與 G5（grafcet5／action5）照常執行；這個程式扮演 A1、A6、A3：
-//   - 每 630 ms 產生一趟假的掃描資料（一個會左右移動的障礙物），經 A133 scan_min_per_sector() 算出扇區
-//   - 後方距離在 150～650 mm 之間來回變化，讓手機上的後方距離條變色
+//   - 前方距離在 100～1000 mm 之間來回變化（3.6 秒一個來回），讓手機上的前方光束長短與顏色跟著變
+//   - 後方距離在 150～650 mm 之間來回變化（10 秒一個來回），讓手機上的後方光束變色
 //   - 讀取 G2 產生的操控事件並印在序列埠，同時寫回 SystemStatus，讓手機畫面顯示收到的指令
-// 用來確認：手機連得上熱點、網頁打得開、按鍵事件正確、放開即停、斷線 500 ms 偵測、雷達畫面與提示正常。
+// 用來確認：手機連得上熱點、網頁打得開、按鍵事件正確、放開即停、斷線 500 ms 偵測、距離畫面與提示正常。
 //
 // 為什麼 A2 和 A5 一起測：兩者共用同一條 WebSocket 連線，手機要有 A5 送來的狀態，
 // 網頁才會顯示連線正常、按鍵才可以按；單獨測其中一個看不出完整的效果。
@@ -16,8 +16,8 @@
 
 #include "bench_common.h"
 #include "decision.h"   // g_status、hazard_front()、hazard_rear()
+#include "front.h"      // g_front
 #include "motion.h"     // motion_begin()
-#include "radar.h"      // g_radar、scan_min_per_sector()
 #include "rear.h"       // g_rear
 #include "remote.h"     // G2、WiFi、WebSocket
 #include "report.h"     // G5
@@ -29,33 +29,19 @@ static const char HELP[] =
     "  fault  切換安全停止（停送狀態、每秒送 fault；手機畫面應變灰、按鍵停用）\r\n"
     "  手機：連上 WiFi 熱點後開 http://192.168.4.1/\r\n";
 
-constexpr uint32_t FAKE_SCAN_MS = 630;   // 與實際掃描一趟的時間相近
-
-static uint32_t scan_at;                 // 上一趟假掃描的時間
-static uint8_t obstacle_i = 0;           // 障礙物所在的掃描點（0～8）
-static int8_t obstacle_step = 1;         // 障礙物移動方向：+1 往右、-1 往左
 static bool rear_fail = false;           // rx 指令：模擬後方失效
 static bool faulted = false;             // fault 指令：模擬安全停止
 static uint32_t fault_at;                // 上一次送 fault 的時間；0 = 剛進入
 static uint32_t info_at;                 // 上一次印連線摘要的時間
 static uint32_t last_event_at;           // 上一個操控事件的時間（計算事件間隔）
 
-// 扮演 A1：產生一趟假的掃描並發布到 g_radar（和 G1 X15 做的事一樣）
-static void fake_scan(uint32_t now) {
-    RangeSample table[SCAN_POINTS];
-    for (uint8_t i = 0; i < SCAN_POINTS; i++) {
-        table[i] = RangeSample{900, RF_OK, now};   // 背景：900 mm，安全
-    }
-    table[0] = RangeSample{RANGE_MAX, RF_OUT_OF_RANGE, now};   // 最左邊：量程內沒有目標
-    table[obstacle_i] = RangeSample{250, RF_OK, now};          // 障礙物（< SAFE_DIST，紅色）
-    if (obstacle_i + 1 < SCAN_POINTS) table[obstacle_i + 1] = RangeSample{330, RF_OK, now};   // 警告色
-    scan_min_per_sector(table, g_radar);   // A133
-    g_radar.ts = now;
-    g_radar.scan_id++;
-    // 障礙物每趟移動一格，到兩端就反向
-    if (obstacle_i == 0) obstacle_step = 1;
-    if (obstacle_i == SCAN_POINTS - 1) obstacle_step = -1;
-    obstacle_i += obstacle_step;
+// 扮演 A1：前方距離做三角波，在 100～1000 mm 之間來回（經過 STOP、WARN、SAFE 三種顏色）
+static void fake_front(uint32_t now) {
+    uint32_t p = (now / 2) % 1800;   // 3.6 秒一個來回
+    g_front.dist_mm = 100 + (p < 900 ? p : 1800 - p);
+    g_front.valid = true;
+    g_front.ts = now;
+    g_front.seq++;
 }
 
 // 扮演 A6：後方距離做三角波，在 150～650 mm 之間來回
@@ -132,10 +118,9 @@ void setup() {
     remote_begin();   // WiFi 熱點、網頁、WebSocket
     remote_reset();
     report_reset();
-    memset(&g_radar, 0, sizeof(g_radar));   // scan_id = 0：還沒有掃描資料
+    memset(&g_front, 0, sizeof(g_front));   // seq = 0：還沒有前方資料
     // 與 decision_reset() 相同的開機狀態：手動、協助開、停止
     g_status = SystemStatus{MODE_MANUAL, true, HZ_STOP, HZ_INVALID, false, MotionCmd{DIR_STOP, 0, 0, SRC_SAFETY}};
-    scan_at = millis();
 }
 
 void loop() {
@@ -144,12 +129,9 @@ void loop() {
     char line[48];
     if (bench_read_line(line, sizeof(line))) handle_line(line, now);
 
-    if (now - scan_at >= FAKE_SCAN_MS) {
-        scan_at = now;
-        fake_scan(now);
-    }
+    fake_front(now);
     fake_rear(now);
-    g_status.hazard_front = hazard_front(g_radar);   // A341，讓手機的警告配色跟著假資料變
+    g_status.hazard_front = hazard_front(g_front);   // A341，讓手機的警告配色跟著假資料變
     g_status.hazard_rear = hazard_rear(g_rear);
 
     // 實車的 G2，一行都沒改；產生的事件由這個程式取出
