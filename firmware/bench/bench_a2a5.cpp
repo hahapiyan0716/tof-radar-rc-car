@@ -6,7 +6,7 @@
 //   - 前方距離在 100～1000 mm 之間來回變化（3.6 秒一個來回），讓手機上的前方光束長短與顏色跟著變
 //   - 後方距離在 150～650 mm 之間來回變化（10 秒一個來回），讓手機上的後方光束變色
 //   - 讀取 G2 產生的操控事件並印在序列埠，同時寫回 SystemStatus，讓手機畫面顯示收到的指令
-// 用來確認：手機連得上熱點、網頁打得開、按鍵事件正確、放開即停、斷線 500 ms 偵測、距離畫面與提示正常。
+// 用來確認：手機連得上熱點、網頁打得開、按鍵事件正確、放開即停、斷線 500 ms 偵測、緊急停止／恢復按鈕、距離畫面與提示正常。
 //
 // 為什麼 A2 和 A5 一起測：兩者共用同一條 WebSocket 連線，手機要有 A5 送來的狀態，
 // 網頁才會顯示連線正常、按鍵才可以按；單獨測其中一個看不出完整的效果。
@@ -80,6 +80,15 @@ static void drain_events(uint32_t now) {
             g_status.cmd = MotionCmd{DIR_STOP, 0, 0, SRC_MANUAL};
             g_status.mode = MODE_MANUAL;
             break;
+        case EVT_ESTOP:   // 手機的「緊急停止」：停車並進入暫停（手機應出現紅色橫幅、按鈕變成「恢復」）
+            Serial.printf("[%6lu ms] 事件 ESTOP（緊急停止）\r\n", (unsigned long)now);
+            g_status.cmd = MotionCmd{DIR_STOP, 0, 0, SRC_SAFETY};
+            g_status.paused = true;
+            break;
+        case EVT_RESUME:
+            Serial.printf("[%6lu ms] 事件 RESUME（恢復），模式 %s\r\n", (unsigned long)now, mode_name(g_status.mode));
+            g_status.paused = false;
+            break;
         }
     }
 }
@@ -120,7 +129,7 @@ void setup() {
     report_reset();
     memset(&g_front, 0, sizeof(g_front));   // seq = 0：還沒有前方資料
     // 與 decision_reset() 相同的開機狀態：手動、協助開、停止
-    g_status = SystemStatus{MODE_MANUAL, true, HZ_STOP, HZ_INVALID, false, MotionCmd{DIR_STOP, 0, 0, SRC_SAFETY}};
+    g_status = SystemStatus{MODE_MANUAL, true, HZ_STOP, HZ_INVALID, false, false, MotionCmd{DIR_STOP, 0, 0, SRC_SAFETY}};
 }
 
 void loop() {

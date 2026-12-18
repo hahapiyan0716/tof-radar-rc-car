@@ -117,16 +117,16 @@ static void action0(uint32_t now) {
 // ---------------- 除錯輸出 ----------------
 
 // 每秒在序列埠印一行目前狀態（config.h 的 DEBUG_SERIAL 設 0 時整段不編譯）
-// 格式：[st] 模式 指令 速度 PWM | 前方 後方 危險等級 | 各 Grafcet 步驟 | 前方筆數 loop 最長時間 連線數
+// 格式：[st] 模式（緊急停止中加 ESTOP） 指令 速度 PWM | 前方 後方 危險等級 | 各 Grafcet 步驟 | 前方筆數 loop 最長時間 連線數
 static void debug_print(uint32_t now) {
 #if DEBUG_SERIAL
     static uint32_t last;            // 上一次印出的時間（static：跨呼叫保留）
     if (now - last < 1000) return;   // 未滿 1 秒不印
     last = now;
     if (X7 || X0) return;            // 初始化與安全停止有自己的訊息，不印狀態
-    Serial.printf("[st] %s%s cmd=%s spd=%u pwm=%u | front=%u rear=%d %s/%s | G1=X%u G2=X%u G3=X%u G33=X%u G4=X%u | "
+    Serial.printf("[st] %s%s%s cmd=%s spd=%u pwm=%u | front=%u rear=%d %s/%s | G1=X%u G2=X%u G3=X%u G33=X%u G4=X%u | "
                   "n=%lu loop_max=%luus ws=%u\r\n",
-                  g_status.mode == MODE_AUTO ? "AUTO" : "MANUAL", g_status.assist ? "+assist" : "",
+                  g_status.mode == MODE_AUTO ? "AUTO" : "MANUAL", g_status.assist ? "+assist" : "", g_status.paused ? " ESTOP" : "",
                   dir_str(g_cmd.dir), (unsigned)g_cmd.speed, (unsigned)motion_pwm(), (unsigned)g_front.dist_mm,
                   g_rear.valid ? (int)g_rear.dist_mm : -1, hazard_str(g_status.hazard_front),
                   hazard_str(g_status.hazard_rear), (unsigned)front_step(), (unsigned)remote_step(),

@@ -53,8 +53,9 @@ struct RangeData {
     uint32_t seq;        // 累計收到幾筆有效值；0 表示還沒有資料
 };
 
-// 操控事件種類：行駛、切換模式、切換協助避障、停車（斷線時由 G2 產生）
-enum EvtType : uint8_t { EVT_DRIVE, EVT_MODE, EVT_ASSIST, EVT_STOP };
+// 操控事件種類：行駛、切換模式、切換協助避障、停車（斷線時由 G2 產生）、
+// 緊急停止、恢復（手機上的緊急停止／恢復按鈕）
+enum EvtType : uint8_t { EVT_DRIVE, EVT_MODE, EVT_ASSIST, EVT_STOP, EVT_ESTOP, EVT_RESUME };
 
 // 一個操控事件。寫入者：A2（G2 X22、X24），讀取者：A3（從佇列取出）
 // 欄位依 type 決定哪些有意義（類似 tagged union，但為了簡單沒有用 union）
@@ -83,6 +84,7 @@ struct SystemStatus {
     Hazard hazard_front;    // 前方危險等級
     Hazard hazard_rear;     // 後方危險等級
     bool trapped;           // 是否受困（前後左右都走不通）
+    bool paused;            // 緊急停止中（手機按「緊急停止」後為 true，按「恢復」才解除；A31 寫入）
     MotionCmd cmd;          // 目前送給馬達的指令
 };
 

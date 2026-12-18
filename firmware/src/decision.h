@@ -71,5 +71,5 @@ MotionCmd manual_to_motion(Dir dir, uint8_t speed, uint8_t spd_max);
 MotionCmd assist_apply(const MotionCmd &manual, const Advice &adv, Mode mode, bool assist);
 // X33：自動模式把建議換成運動指令（套用自動模式的速度）
 MotionCmd advice_to_cmd(const Advice &adv);
-// A342：安全過濾。候選指令的方向不安全時一律改成 STOP（最後一道防線）
-MotionCmd motion_filter(const MotionCmd &cand, Hazard hz_f, Hazard hz_r, bool spin_ok);
+// A342：安全過濾。緊急停止中，或候選指令的方向不安全時，一律改成 STOP（最後一道防線）
+MotionCmd motion_filter(const MotionCmd &cand, Hazard hz_f, Hazard hz_r, bool spin_ok, bool paused);
