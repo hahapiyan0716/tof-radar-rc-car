@@ -16,6 +16,8 @@
 //   {"t":"drive","dir":"F","spd":200}   行駛（dir：F/B/L/R/S）
 //   {"t":"mode","m":"AUTO"}             切換模式（MANUAL/AUTO）
 //   {"t":"assist","on":true}            協助避障開關
+//   {"t":"estop"}                       緊急停止（兩種模式都停車，按「恢復」才解除）
+//   {"t":"resume"}                      恢復（解除緊急停止，照原本的模式繼續）
 //   {"t":"hb"}                          心跳（每 200 ms，只用來判斷連線還在）
 // ============================================================================
 #include "remote.h"
@@ -140,10 +142,10 @@ constexpr uint8_t EVQ_LEN = 8;
 static RemoteEvent evq[EVQ_LEN];
 static uint8_t evq_head, evq_count;   // head = 最舊一筆的位置，count = 目前筆數
 
-// 放入一個事件；佇列滿時只有 STOP 能擠掉最舊的事件（STOP 是安全相關，不能丟）
+// 放入一個事件；佇列滿時只有 STOP 與緊急停止能擠掉最舊的事件（安全相關，不能丟）
 static bool evq_push(const RemoteEvent &e) {
     if (evq_count == EVQ_LEN) {
-        if (e.type != EVT_STOP) return false;   // 佇列滿：STOP 事件優先寫入（擠掉最舊的）
+        if (e.type != EVT_STOP && e.type != EVT_ESTOP) return false;   // 佇列滿：安全事件優先寫入（擠掉最舊的）
         evq_head = (evq_head + 1) % EVQ_LEN;
         evq_count--;
     }
@@ -163,8 +165,8 @@ bool remote_pop_event(RemoteEvent &e) {
 
 // ---------------- A222～A24（純計算） ----------------
 
-// 解析結果的種類：錯誤、行駛、模式、協助、心跳
-enum ParseKind : uint8_t { PK_ERR, PK_DRIVE, PK_MODE, PK_ASSIST, PK_HB };
+// 解析結果的種類：錯誤、行駛、模式、協助、心跳、緊急停止、恢復
+enum ParseKind : uint8_t { PK_ERR, PK_DRIVE, PK_MODE, PK_ASSIST, PK_HB, PK_ESTOP, PK_RESUME };
 
 // A222 的輸出：從 JSON 取出的欄位（依 kind 決定哪些有意義）
 struct CmdFields {
@@ -199,6 +201,10 @@ static CmdFields msg_parse(const char *text) {
         f.on = doc["on"].as<bool>();
     } else if (strcmp(t, "hb") == 0) {
         f.kind = PK_HB;
+    } else if (strcmp(t, "estop") == 0) {
+        f.kind = PK_ESTOP;
+    } else if (strcmp(t, "resume") == 0) {
+        f.kind = PK_RESUME;
     }
     return f;   // 其他未知的 t 維持 PK_ERR
 }
@@ -213,6 +219,8 @@ static bool cmd_validate(const CmdFields &f) {
         return strcmp(f.mode, "MANUAL") == 0 || strcmp(f.mode, "AUTO") == 0;
     case PK_ASSIST:
     case PK_HB:
+    case PK_ESTOP:
+    case PK_RESUME:
         return true;
     default:
         return false;
@@ -237,7 +245,7 @@ static Dir dir_from_char(char c) {
     }
 }
 
-// A24：合法指令 → 操控事件（優先權見 5.3 節：模式 P3、行駛 P4）
+// A24：合法指令 → 操控事件（優先權見 5.3 節：緊急停止 P2、模式與恢復 P3、行駛 P4）
 // 回傳 false 表示這個指令不產生事件（心跳）
 static bool event_make(const CmdFields &f, uint32_t ts, RemoteEvent &e) {
     e = RemoteEvent{};   // 先全部歸零
@@ -258,6 +266,14 @@ static bool event_make(const CmdFields &f, uint32_t ts, RemoteEvent &e) {
         e.type = EVT_ASSIST;
         e.priority = 3;
         e.assist = f.on;
+        return true;
+    case PK_ESTOP:
+        e.type = EVT_ESTOP;
+        e.priority = 2;   // 與斷線 STOP 同級：安全相關
+        return true;
+    case PK_RESUME:
+        e.type = EVT_RESUME;
+        e.priority = 3;
         return true;
     default:
         return false;   // 心跳只更新到達時間，不產生事件

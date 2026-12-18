@@ -112,7 +112,9 @@ MotionCmd advice_to_cmd(const Advice &adv) {
 
 // A342（1.5 節）：安全過濾，最後一道防線。不允許時一律改為 STOP
 // 不論指令來自手動、協助或自動，都要通過這裡才會送到馬達。
-MotionCmd motion_filter(const MotionCmd &cand, Hazard hz_f, Hazard hz_r, bool spin_ok) {
+// 緊急停止中（paused，1.7 節）不看方向一律停車，所以兩種模式、任何來源的指令都會被擋下。
+MotionCmd motion_filter(const MotionCmd &cand, Hazard hz_f, Hazard hz_r, bool spin_ok, bool paused) {
+    if (paused) return MotionCmd{DIR_STOP, 0, 0, SRC_SAFETY};
     bool ok;
     switch (cand.dir) {
     case DIR_FWD: ok = hz_f == HZ_SAFE; break;    // 前進：前方必須 SAFE（WARN 也不行）
@@ -133,6 +135,8 @@ MotionCmd motion_filter(const MotionCmd &cand, Hazard hz_f, Hazard hz_r, bool sp
 //   ├─ AV_BACK   → X333 後退 BACK_MS（或後方變近就提早結束；轉向次數歸零）→ X335
 //   └─ AV_TRAPPED→ X334 停車等 TRAPPED_WAIT_MS → X330
 // X335 等新讀值：轉完向後，舊的前方資料是轉向前量的，必須等「轉完之後才量」的新資料再評估
+// 緊急停止中（g_status.paused）X330 不評估、停在 X330；其他步驟照常走完（最長 500 ms）後回到 X330 等待。
+// 按「恢復」後，X330 用當下的前後距離重新評估，不會接著執行暫停前的舊動作。
 //
 // 轉向方向：第一次受阻時鎖定一個方向，之後一直往同一邊轉，避免左右來回擺盪；
 // 重新前進時解除鎖定，下一次受阻改往另一邊轉（看不到左右，輪流試兩邊）。
@@ -170,7 +174,7 @@ static bool front_fresh() { return g_front.seq > 0 && g_front.fresh_ts >= t33_in
 // G33 的轉移（一輪最多轉移一次）
 void grafcet33(uint32_t now) {
     uint32_t t = now - t33_in;   // 在目前步驟停留了多久
-    if (X330 && branch_ready) {  // 評估完成 → 依分支轉移
+    if (X330 && branch_ready && !g_status.paused) {  // 評估完成且不在緊急停止中 → 依分支轉移
         switch (branch) {
         case AV_FWD: go33(X330, X331, now); break;
         case AV_TURN: go33(X330, X332, now); break;
@@ -186,9 +190,15 @@ void grafcet33(uint32_t now) {
 
 // G33 的動作：每個步驟把對應的建議寫進 advice，G3 每 20 ms 讀一次
 void action33(uint32_t) {
-    if (X330 && !branch_ready && g_front.seq > 0) {   // A331、A332（有前方資料後才評估）
+    // A331、A332：有前方資料、且不在緊急停止中才評估
+    if (X330 && !branch_ready && g_front.seq > 0 && !g_status.paused) {
         branch = avoid_choose(avoid_eval(g_front, g_rear, turns));
         branch_ready = true;
+    }
+    // 緊急停止中停在 X330：建議改為等待（停車），並丟掉暫停前的評估，恢復後用當下的距離重新評估
+    if (X330 && g_status.paused) {
+        advice = Advice{AV_WAIT, DIR_STOP, 0, false};
+        branch_ready = false;
     }
     if (X331) {
         advice = avoid_duration(AV_FWD, DIR_STOP);
@@ -234,7 +244,7 @@ uint16_t avoid_step() {
 // ======================= G3 決定運動指令（6.6 節） =======================
 //
 // X30 等待：持續讀取遙控事件，每 TICK_MS（20 ms）觸發一次決策
-//   ├─ 模式或協助設定有變 → X31 切換設定
+//   ├─ 模式、協助或緊急停止有變 → X31 切換設定
 //   ├─ 手動模式           → X32 手動指令（A321 → A322）
 //   └─ 自動模式           → X33 採用避障建議
 // X31／X32／X33 → X34 安全過濾並發布 g_cmd、g_status → X30
@@ -243,6 +253,7 @@ static bool X30, X31, X32, X33, X34;     // 步驟旗標
 static uint32_t last_tick;               // 上一次決策的時間
 static Mode mode_req;                    // 使用者要求的模式（來自事件，尚未生效）
 static bool assist_req;                  // 使用者要求的協助開關（尚未生效）
+static bool pause_req;                   // 使用者要求緊急停止（true）或恢復（false），尚未生效
 static Dir manual_dir;                   // 手機目前按住的方向
 static uint8_t manual_speed;             // 手機目前的速度
 static MotionCmd cand;                   // 候選指令（X31～X33 產生，X34 過濾後發布）
@@ -276,9 +287,11 @@ void decision_reset() {
     mode_set = cand_ready = auto_cmd_ready = cmd_published = false;
     // 開機預設手動模式且停止、協助預設開啟（第 0 章）
     // 前方危險等級先設 STOP、後方 INVALID：第一筆資料進來前不允許任何移動
-    g_status = SystemStatus{MODE_MANUAL, true, HZ_STOP, HZ_INVALID, false, MotionCmd{DIR_STOP, 0, 0, SRC_SAFETY}};
+    // 緊急停止解除（BOOT 重置後一律從未暫停開始）
+    g_status = SystemStatus{MODE_MANUAL, true, HZ_STOP, HZ_INVALID, false, false, MotionCmd{DIR_STOP, 0, 0, SRC_SAFETY}};
     mode_req = MODE_MANUAL;
     assist_req = true;
+    pause_req = false;
     manual_dir = DIR_STOP;
     manual_speed = 0;
     g_cmd = MotionCmd{DIR_STOP, 0, 0, SRC_SAFETY};
@@ -301,6 +314,12 @@ static void drain_events() {
             break;
         case EVT_MODE: mode_req = e.mode; break;           // 只記下要求，X31 才真正切換
         case EVT_ASSIST: assist_req = e.assist; break;
+        case EVT_ESTOP:   // 緊急停止：清掉手動方向，暫停由 X31 生效（模式維持不變，恢復後照原模式繼續）
+            manual_dir = DIR_STOP;
+            manual_speed = 0;
+            pause_req = true;
+            break;
+        case EVT_RESUME: pause_req = false; break;
         }
     }
 }
@@ -316,7 +335,8 @@ static MotionCmd candidate_for_mode() {
 void grafcet3(uint32_t now) {
     if (X30 && tick_now) {   // 到了 20 ms 的決策時間
         tick_now = false;
-        bool changed = mode_req != g_status.mode || assist_req != g_status.assist;   // 設定變更
+        bool changed = mode_req != g_status.mode || assist_req != g_status.assist ||   // 設定變更
+                       pause_req != g_status.paused;
         if (changed) go3(X30, X31);
         else if (g_status.mode == MODE_MANUAL) go3(X30, X32);
         else go3(X30, X33);
@@ -335,13 +355,23 @@ void action3(uint32_t now) {
             tick_now = true;
         }
     }
-    if (X31 && !mode_set) {   // A31：切換模式時先停車；只切換協助開關時不停車
+    if (X31 && !mode_set) {   // A31：切換模式、緊急停止、恢復時先停車；只切換協助開關時不停車
+        bool pause_changed = pause_req != g_status.paused;
+        if (pause_changed) {   // 緊急停止／恢復（緊急停止期間的停車由 A342 依 paused 執行）
+            g_status.paused = pause_req;
+            manual_dir = DIR_STOP;   // 恢復時不延續暫停前按住的方向
+            manual_speed = 0;
+            if (g_status.paused) Serial.println("[estop] 緊急停止：車子停止，按手機上的「恢復」繼續");
+            else Serial.printf("[estop] 恢復，繼續 %s 模式\r\n", g_status.mode == MODE_AUTO ? "AUTO" : "MANUAL");
+        }
         if (mode_req != g_status.mode) {
             g_status.mode = mode_req;
             manual_dir = DIR_STOP;   // 清掉手動方向，切回手動時不會延續之前按住的方向
             manual_speed = 0;
             cand = MotionCmd{DIR_STOP, 0, 0, SRC_MANUAL};
             Serial.printf("[mode] 切換到 %s（先停車）\r\n", g_status.mode == MODE_AUTO ? "AUTO" : "MANUAL");
+        } else if (pause_changed) {
+            cand = MotionCmd{DIR_STOP, 0, 0, SRC_MANUAL};   // 這一輪先停車，下一輪才依新狀態產生指令
         } else {
             cand = candidate_for_mode();   // 只改協助開關：照常產生指令
         }
@@ -362,12 +392,12 @@ void action3(uint32_t now) {
         Hazard hr = hazard_rear(g_rear);
         bool spin_ok = spin_clear(g_front, g_rear);
         // A342：安全過濾；A343：發布給 A4
-        g_cmd = motion_filter(cand, hf, hr, spin_ok);
+        g_cmd = motion_filter(cand, hf, hr, spin_ok, g_status.paused);
         g_status.hazard_front = hf;
         g_status.hazard_rear = hr;
-        // 受困只在「車子正在依建議行駛」時通知：自動模式，或手動按住前進且協助開啟
-        g_status.trapped = advice.trapped && (g_status.mode == MODE_AUTO ||
-                                              (g_status.assist && manual_dir == DIR_FWD));
+        // 受困只在「車子正在依建議行駛」時通知：自動模式，或手動按住前進且協助開啟；緊急停止中不通知
+        g_status.trapped = !g_status.paused && advice.trapped &&
+                           (g_status.mode == MODE_AUTO || (g_status.assist && manual_dir == DIR_FWD));
         g_status.cmd = g_cmd;
         cmd_published = true;
     }

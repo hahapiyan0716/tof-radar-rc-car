@@ -7,7 +7,8 @@
   修改後必須重新建置並燒錄，手機上才會看到新版本。
 
   與車子的通訊：WebSocket ws://<車子 IP>/ws，訊息都是 JSON
-    手機 → 車子：drive（按住方向鍵時每 100 ms 重送）、mode、assist、hb（每 200 ms 心跳）
+    手機 → 車子：drive（按住方向鍵時每 100 ms 重送）、mode、assist、estop／resume（緊急停止／恢復）、
+                 hb（每 200 ms 心跳）
     車子 → 手機：status（每 200 ms，含前後距離）、fault（安全停止）
 
   只用原生 HTML／CSS／JavaScript，不引用任何外部檔案（熱點模式下手機沒有網路）。
@@ -47,6 +48,12 @@
   .banner.show{display:block}
   #trap{background:#fdf0d8;color:#7a5200}
   #fault{background:#fbe3df;color:#8a2215}
+  #paused{background:#fbe3df;color:#8a2215}
+  /* 緊急停止按鈕：平常是紅色「緊急停止」，緊急停止中變成綠色「恢復」。
+     touch-action:none：另一隻手指正按著方向鍵時，瀏覽器不會把兩指當成縮放手勢 */
+  .estop{border:0;border-radius:12px;padding:14px 0;font:inherit;font-size:19px;font-weight:700;color:#fff;background:var(--stop);touch-action:none}
+  .estop.resume{background:var(--ok)}
+  .estop.off{opacity:.35;pointer-events:none}
   /* 方向鍵：3×3 格線，touch-action:none 讓按住時不會捲動頁面 */
   .pad{display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,78px);gap:8px}
   .pad button{border:1px solid var(--line);border-radius:14px;background:var(--card);font-size:26px;color:var(--ink);touch-action:none}
@@ -66,6 +73,10 @@
   <!-- 提示橫幅（平常隱藏） -->
   <div id="fault" class="banner"></div>
   <div id="trap" class="banner">受困：周圍空間不足，請把車移到空曠處</div>
+  <div id="paused" class="banner">緊急停止中：車子已停止，按「恢復」繼續</div>
+
+  <!-- 緊急停止／恢復：兩種模式都能按；緊急停止中按鈕變成「恢復」 -->
+  <button id="estop" class="estop">緊急停止</button>
 
   <!-- 模式切換與協助避障開關 -->
   <div id="ctl" class="card row">
@@ -92,7 +103,7 @@
 
   <!-- 速度滑桿：80～255（太低時馬達推不動） -->
   <div class="card row"><span>速度</span><input id="spd" type="range" min="80" max="255" value="200"><b id="spdv">200</b></div>
-  <div class="mute">按住方向鍵行駛，放開即停。自動模式下方向鍵停用。斷線 0.5 秒會自動停車。</div>
+  <div class="mute">按住方向鍵行駛，放開即停。自動模式下方向鍵停用。斷線 0.5 秒會自動停車。按「緊急停止」後車子會一直停著，按「恢復」才照原本的模式繼續。</div>
 </main>
 <script>
 // A211 呈現操控元件、A212 產生操控訊息（G21）、A54 繪製距離畫面
@@ -108,6 +119,9 @@ let ws = null, synced = false, mode = 'MANUAL';   // synced：已用車子回報
 let held = null, resendTimer = null;   // G21：目前按住的方向
 let lastStatus = null;   // 最近一次收到的 status（重畫距離圖用）
 let faulted = false;   // 安全停止中：車子不再送狀態，畫面上的資料都是失效前的舊值
+let paused = false;    // 車子回報的緊急停止狀態
+let want = null;       // 已送出、車子還沒確認的要求：'estop' 或 'resume'（每次心跳重送，直到 status 確認）
+let estopTap = false;  // 這次按下按鈕時送的是緊急停止：同一下點擊產生的 click 不能再當成「恢復」
 
 // 送出一個 JSON 訊息；還沒連上（readyState ≠ 1）時直接忽略
 function send(o){ if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
@@ -140,7 +154,8 @@ function connect(){
 function faultText(w){ return w === 'init_fail' ? '前方感測器初始化失敗（檢查接線）' : w === 'tof_timeout' ? '前方感測器失效' : w; }
 
 // 心跳：每 200 ms（X210）。車子超過 500 ms 沒收到任何訊息就判定斷線並停車
-setInterval(() => send({t:'hb'}), 200);
+// 緊急停止／恢復還沒被車子確認時，跟著心跳重送，避免訊息遺失
+setInterval(() => { send({t:'hb'}); if (want) send({t:want}); }, 200);
 
 // ---------- G21：按住重送、放開送 STOP ----------
 // 按下方向鍵：立刻送一次，之後每 100 ms 重送（讓車子知道還按著，也當作心跳）
@@ -174,6 +189,24 @@ document.addEventListener('contextmenu', e => e.preventDefault());   // 長按�
 $('mMANUAL').onclick = () => { release(); sendMode('MANUAL'); };
 $('mAUTO').onclick = () => { release(); sendMode('AUTO'); };
 $('assist').onchange = e => sendAssist(e.target.checked);
+// 緊急停止／恢復：立刻送一次，之後重送到車子確認為止。
+// 緊急停止在手指一碰到按鈕（pointerdown）就送出：手機只會為「單指點一下」產生 click，
+// 另一隻手指正按著方向鍵時用 click 收不到。恢復則要完整點一下（click），避免誤觸就繼續行駛。
+$('estop').addEventListener('pointerdown', e => {
+  e.preventDefault();
+  estopTap = false;
+  if (paused) return;                     // 緊急停止中：交給 click 處理恢復
+  estopTap = true;
+  if (held) release();
+  want = 'estop';
+  send({t:want});
+});
+$('estop').addEventListener('click', () => {
+  if (estopTap) { estopTap = false; return; }   // 同一下按壓已送出緊急停止，期間車子確認也不算恢復
+  if (!paused) return;
+  want = 'resume';
+  send({t:want});
+});
 // 滑桿只更新數字；新速度在下一次 drive 訊息（最多 100 ms 後）送出
 $('spd').oninput = e => { $('spdv').textContent = e.target.value; };
 
@@ -186,25 +219,36 @@ function onFault(m){
   $('fault').textContent = '安全停止：' + faultText(m.why) + '。長按車上的 BOOT 鍵 1 秒重置';
   $('fault').classList.add('show');
   $('trap').classList.remove('show');
+  $('paused').classList.remove('show');
   $('pad').classList.add('off');
   $('ctl').classList.add('off');
+  $('estop').classList.add('off');   // 安全停止時車子已停，也不接收緊急停止／恢復
+  want = null;
   for (const id of ['sF', 'sB']) { $(id).textContent = '—'; $(id).style.color = css('--off'); }
   $('sC').textContent = '停止';
   draw();
 }
 
-// 收到 status：更新模式、協助開關、數值與顏色、受困提示，並重畫距離圖
+// 收到 status：更新模式、協助開關、緊急停止、數值與顏色、受困提示，並重畫距離圖
 function onStatus(m){
   faulted = false;   // 重置後第一筆狀態就恢復正常顯示
-  $('ctl').classList.remove('off');
   lastStatus = m;
+  // 緊急停止：車子確認後就不再重送；緊急停止中按鈕改成「恢復」，方向鍵與模式切換停用
+  paused = !!m.pause;
+  if ((want === 'estop' && paused) || (want === 'resume' && !paused)) want = null;
+  if (paused && held) release();
+  $('estop').classList.remove('off');
+  $('estop').classList.toggle('resume', paused);
+  $('estop').textContent = paused ? '恢復（' + (m.mode === 'AUTO' ? '自動' : '手動') + '）' : '緊急停止';
+  $('paused').classList.toggle('show', paused);
+  $('ctl').classList.toggle('off', paused);
   // 第一次以車子的值為準；之後只在使用者沒有正在操作開關時同步，避免剛點下去又被舊狀態蓋回
   if (!synced) { $('assist').checked = m.assist; synced = true; }
   else if ($('assist').checked !== m.assist && document.activeElement !== $('assist')) $('assist').checked = m.assist;
   mode = m.mode;
   $('mMANUAL').classList.toggle('sel', mode === 'MANUAL');
   $('mAUTO').classList.toggle('sel', mode === 'AUTO');
-  $('pad').classList.toggle('off', mode === 'AUTO');   // 自動模式停用方向鍵
+  $('pad').classList.toggle('off', mode === 'AUTO' || paused);   // 自動模式、緊急停止中停用方向鍵
   if (mode === 'AUTO' && held) release();
   $('sF').textContent = m.front < 0 ? '—' : m.front + ' mm';   // front = -1 代表還沒有資料
   $('sF').style.color = css(HZ_COLOR[m.hz]);

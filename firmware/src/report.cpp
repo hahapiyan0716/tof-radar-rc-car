@@ -76,18 +76,20 @@ static Snapshot status_collect() {
 // 欄位固定，直接用 snprintf 組 JSON 字串，不必建立 ArduinoJson 文件。
 // 回傳字串長度；緩衝區不夠時回傳 0（這次不送，避免送出被截斷的 JSON）
 // 範例：{"t":"status","mode":"MANUAL","assist":true,"hz":"SAFE","rhz":"WARN",
-//        "front":450,"rear":150,"trap":false,"cmd":"F","spd":200,"g33":331,"lp":850}
-//   front = 前方距離（還沒有資料或失效時 -1）、rear = 後方距離（失效時 -1）、lp = loop() 最長一輪（us）
+//        "front":450,"rear":150,"trap":false,"pause":false,"cmd":"F","spd":200,"g33":331,"lp":850}
+//   front = 前方距離（還沒有資料或失效時 -1）、rear = 後方距離（失效時 -1）、
+//   pause = 緊急停止中、lp = loop() 最長一輪（us）
 static size_t status_encode(const Snapshot &s, char *buf, size_t cap) {
     const SystemStatus &st = s.status;
     int n = snprintf(buf, cap,
                      "{\"t\":\"status\",\"mode\":\"%s\",\"assist\":%s,\"hz\":\"%s\",\"rhz\":\"%s\","
-                     "\"front\":%d,\"rear\":%d,\"trap\":%s,\"cmd\":\"%s\",\"spd\":%u,"
+                     "\"front\":%d,\"rear\":%d,\"trap\":%s,\"pause\":%s,\"cmd\":\"%s\",\"spd\":%u,"
                      "\"g33\":%u,\"lp\":%lu}",
                      st.mode == MODE_AUTO ? "AUTO" : "MANUAL", st.assist ? "true" : "false",
                      hazard_str(st.hazard_front), hazard_str(st.hazard_rear),
                      s.front.valid && s.front.seq > 0 ? (int)s.front.dist_mm : -1,
-                     s.rear.valid ? (int)s.rear.dist_mm : -1, st.trapped ? "true" : "false", dir_str(st.cmd.dir),
+                     s.rear.valid ? (int)s.rear.dist_mm : -1, st.trapped ? "true" : "false",
+                     st.paused ? "true" : "false", dir_str(st.cmd.dir),
                      (unsigned)st.cmd.speed, (unsigned)s.g33,
                      (unsigned long)s.loop_max_us);
     return (n > 0 && (size_t)n < cap) ? (size_t)n : 0;

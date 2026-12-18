@@ -5,7 +5,7 @@
 //   - A3：hazard_front／hazard_rear／spin_clear（A341）、avoid_eval＋avoid_choose 的四個分支（A331、A332）、
 //         manual_to_motion（A321）、assist_apply（A322）、advice_to_cmd（X33）、motion_filter（A342）
 //   - G33：以人工時間推進 grafcet33()／action33()，確認轉向 → 等新讀值 → 重新評估、轉滿一圈 → 後退、
-//         方向鎖定與下一次受阻換邊、受困的步驟順序
+//         方向鎖定與下一次受阻換邊、受困的步驟順序，以及緊急停止中不評估、恢復後重新評估
 //   - 另含其他模組的純計算 FB：validate_range（A12／A62）、range_smooth（A13／A63，前後共用）
 // 期望值依設計文件 1.3～1.5 節與第 0 章參數；改了 config.h 的門檻後，部分期望值要跟著調整。
 // 實車上 A1、A6 的結果怪怪的時，先跑這個：全部 PASS 代表計算沒問題，問題在感測器或接線。
@@ -181,14 +181,20 @@ static void test_cmd() {
     section("A342 修正運動指令（1.5 節）");
     MotionCmd left_cmd{DIR_LEFT, 180, 0, SRC_MANUAL};
     MotionCmd stop_cmd{DIR_STOP, 0, 0, SRC_MANUAL};
-    check_cmd("前進、前方 SAFE → 允許", motion_filter(fwd, HZ_SAFE, HZ_SAFE, true), DIR_FWD, 180, SRC_MANUAL);
-    check_cmd("前進、前方 WARN → 改成停車", motion_filter(fwd, HZ_WARN, HZ_SAFE, true), DIR_STOP, 0, SRC_SAFETY);
-    check_cmd("後退、後方 SAFE → 允許", motion_filter(back, HZ_STOP, HZ_SAFE, false), DIR_BACK, 180, SRC_MANUAL);
-    check_cmd("後退、後方 WARN → 改成停車", motion_filter(back, HZ_SAFE, HZ_WARN, true), DIR_STOP, 0, SRC_SAFETY);
-    check_cmd("後退、後方失效 → 改成停車", motion_filter(back, HZ_SAFE, HZ_INVALID, true), DIR_STOP, 0, SRC_SAFETY);
-    check_cmd("左轉、可原地轉 → 允許", motion_filter(left_cmd, HZ_WARN, HZ_WARN, true), DIR_LEFT, 180, SRC_MANUAL);
-    check_cmd("左轉、不能原地轉 → 改成停車", motion_filter(left_cmd, HZ_SAFE, HZ_SAFE, false), DIR_STOP, 0, SRC_SAFETY);
-    check_cmd("停止 → 一律允許", motion_filter(stop_cmd, HZ_STOP, HZ_STOP, false), DIR_STOP, 0, SRC_MANUAL);
+    check_cmd("前進、前方 SAFE → 允許", motion_filter(fwd, HZ_SAFE, HZ_SAFE, true, false), DIR_FWD, 180, SRC_MANUAL);
+    check_cmd("前進、前方 WARN → 改成停車", motion_filter(fwd, HZ_WARN, HZ_SAFE, true, false), DIR_STOP, 0, SRC_SAFETY);
+    check_cmd("後退、後方 SAFE → 允許", motion_filter(back, HZ_STOP, HZ_SAFE, false, false), DIR_BACK, 180, SRC_MANUAL);
+    check_cmd("後退、後方 WARN → 改成停車", motion_filter(back, HZ_SAFE, HZ_WARN, true, false), DIR_STOP, 0, SRC_SAFETY);
+    check_cmd("後退、後方失效 → 改成停車", motion_filter(back, HZ_SAFE, HZ_INVALID, true, false), DIR_STOP, 0, SRC_SAFETY);
+    check_cmd("左轉、可原地轉 → 允許", motion_filter(left_cmd, HZ_WARN, HZ_WARN, true, false), DIR_LEFT, 180, SRC_MANUAL);
+    check_cmd("左轉、不能原地轉 → 改成停車", motion_filter(left_cmd, HZ_SAFE, HZ_SAFE, false, false), DIR_STOP, 0, SRC_SAFETY);
+    check_cmd("停止 → 一律允許", motion_filter(stop_cmd, HZ_STOP, HZ_STOP, false, false), DIR_STOP, 0, SRC_MANUAL);
+    check_cmd("緊急停止中：前進、前方 SAFE → 改成停車", motion_filter(fwd, HZ_SAFE, HZ_SAFE, true, true), DIR_STOP, 0,
+              SRC_SAFETY);
+    check_cmd("緊急停止中：後退、後方 SAFE → 改成停車", motion_filter(back, HZ_SAFE, HZ_SAFE, true, true), DIR_STOP, 0,
+              SRC_SAFETY);
+    check_cmd("緊急停止中：左轉、可原地轉 → 改成停車", motion_filter(left_cmd, HZ_SAFE, HZ_SAFE, true, true), DIR_STOP, 0,
+              SRC_SAFETY);
 }
 
 // ---------------- G33：以人工時間推進（6.7 節） ----------------
@@ -276,6 +282,20 @@ static void test_g33() {
     check_bool("受困建議帶 trapped 旗標", avoid_advice().trapped, true);
     g33_step(now + TRAPPED_WAIT_MS);
     check_step("受困等滿 TRAPPED_WAIT_MS → 回到 X330 重新評估", 330);
+
+    // 緊急停止（1.7 節）：X330 不評估、建議改為等待；恢復後用當下的距離重新評估
+    now += TRAPPED_WAIT_MS;
+    g_status.paused = true;
+    g_front = range(200, true, g_front.seq + 1, now);
+    g_rear = range(500);
+    g33_step(now + 1);
+    g33_step(now + 2);
+    check_step("緊急停止中 → 停在 X330，不評估", 330);
+    check_bool("緊急停止中 → 建議為等待（停車）", avoid_advice().action == AV_WAIT, true);
+    g_status.paused = false;
+    g33_step(now + 3);   // X330 評估
+    g33_step(now + 4);   // 依分支轉移
+    check_step("恢復後重新評估：前方受阻、可轉 → X332", 332);
 }
 
 // ---------------- 其他模組的純計算 FB ----------------
